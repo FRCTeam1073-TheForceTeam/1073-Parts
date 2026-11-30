@@ -10,6 +10,7 @@ import {
   HttpError, pick, buildOrderData, buildOrderPatch, computeCardSort, ordersToCsv, parsePartFileName,
   sniffImage, isPrivateAddress, isBuiltInSupplier, STATUSES, INVENTORY_FIELDS, CUSTOM_FIELDS, VENDOR_COLORS,
   FILE_TYPES, MAX_FILE_MB, IMAGE_TYPES, buildTaskData, buildTaskPatch, canDeleteTask,
+  pickProject, buildProjectData, buildProjectPatch, projectChangeBlocked, matchMechanism,
 } from './logic.js';
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -114,6 +115,15 @@ export function createApp({
 
   app.use('/api', auth.requireUser);
 
+  // Which project this request works in. The browser sends the one picked in the header switcher as an
+  // X-Project header (or ?project= on plain links like the CSV export); anything missing or unknown falls back
+  // to the first open project. Lists of orders, custom parts and mechanisms, and anything new, use req.project.
+  app.use('/api', (req, res, next) => {
+    req.project = pickProject(store.listProjects(), req.get('x-project') ?? req.query.project);
+    if (!req.project) return res.status(500).json({ error: 'No project found. Restart the server to create one.' });
+    next();
+  });
+
   app.patch('/api/me', wrap((req, res) => {
     const { display_name, current_password, new_password } = req.body || {};
     if (display_name?.trim()) store.updateUser(req.user.id, { display_name: display_name.trim() });
@@ -187,7 +197,11 @@ export function createApp({
     res.json({
       user: auth.publicUser(req.user),
       suppliers: suppliers.publicSuppliers(),
-      mechanisms: store.listMechanisms(),
+      project: req.project,
+      projects: store.listProjects(),
+      mechanisms: store.listMechanisms(req.project.id),
+      // Inventory is shared, so it can be tagged with any project's mechanism.
+      allMechanisms: store.listAllMechanisms(),
       settings: store.getSettings(),
       columns: store.listBoardColumns(),
       team: store.listTeam(),
@@ -200,15 +214,96 @@ export function createApp({
     res.json(store.saveSettings(req.body || {}));
   }));
 
+  // -------------------------------------------------------------------------
+  // Projects. Mentors add, rename, budget and archive them; only an empty project can be deleted.
+
+  app.get('/api/projects', (req, res) => {
+    res.json(store.listProjects());
+  });
+
+  // A new project starts with the same mechanisms as the project you're in (copy_mechanisms: false to start empty).
+  app.post('/api/projects', mentor, wrap((req, res) => {
+    const data = buildProjectData(req.body || {});
+    res.json(store.transaction(() => {
+      const created = store.createProject({ ...data, sort: store.nextProjectSort() });
+      if (req.body?.copy_mechanisms !== false) store.copyMechanisms(req.project.id, created.id);
+      return created;
+    }));
+  }));
+
+  app.patch('/api/projects/:id', mentor, wrap((req, res) => {
+    const project = store.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Not found' });
+    const data = buildProjectPatch(req.body || {});
+    const blocked = data.archived ? projectChangeBlocked(store.listProjects(), project, 'archive') : null;
+    if (blocked) return res.status(400).json({ error: blocked });
+    res.json(store.updateProject(project.id, data));
+  }));
+
+  app.delete('/api/projects/:id', mentor, wrap((req, res) => {
+    const project = store.getProject(req.params.id);
+    if (!project) return res.json({ ok: true });
+    const blocked = projectChangeBlocked(store.listProjects(), project, 'delete', store.projectCounts(project.id));
+    if (blocked) return res.status(400).json({ error: blocked });
+    store.deleteProject(project.id);
+    res.json({ ok: true });
+  }));
+
+  // Move orders and custom parts into this project (mentors). Each keeps its mechanism when this project has one
+  // with the same name, otherwise it becomes Unassigned. Parts go to the end of their column on this board.
+  // Body: { order_ids: [], part_ids: [] }. Ids already in this project, or that don't exist, are skipped.
+  app.post('/api/projects/:id/move', mentor, wrap((req, res) => {
+    const target = store.getProject(req.params.id);
+    if (!target) return res.status(404).json({ error: 'Not found' });
+    const ids = (list) => (Array.isArray(list) ? list.slice(0, 1000).map(Number).filter(Number.isInteger) : []);
+    const targetMechs = store.listMechanisms(target.id);
+    const mechFor = (row) => (row.mechanism_id ? matchMechanism(store.getMechanism(row.mechanism_id), targetMechs) : null);
+    const result = { orders: 0, parts: 0, unassigned: 0 };
+    store.transaction(() => {
+      for (const id of ids(req.body?.order_ids)) {
+        const order = store.getOrder(id);
+        if (!order || order.project_id === target.id) continue;
+        const mechanism_id = mechFor(order);
+        if (order.mechanism_id && !mechanism_id) result.unassigned++;
+        store.updateOrder(order.id, { project_id: target.id, mechanism_id });
+        result.orders++;
+      }
+      for (const id of ids(req.body?.part_ids)) {
+        const part = store.getCustomPart(id);
+        if (!part || part.project_id === target.id) continue;
+        const mechanism_id = mechFor(part);
+        if (part.mechanism_id && !mechanism_id) result.unassigned++;
+        store.updateCustomPart(part.id, { project_id: target.id, mechanism_id, sort: store.nextCardSort(part.column_id, target.id) }, store.UPDATED_NOW);
+        result.parts++;
+      }
+    });
+    res.json(result);
+  }));
+
+  // Mechanisms belong to a project; names only need to be unique within one.
+  const mechanismTaken = (projectId, name, exceptId) => {
+    const other = store.findMechanismByName(projectId, name);
+    return !!other && other.id !== exceptId;
+  };
+
   app.post('/api/mechanisms', mentor, wrap((req, res) => {
     const name = String(req.body?.name || '').trim();
     if (!name) return res.status(400).json({ error: 'Name required' });
-    const sort = store.nextMechanismSort();
-    res.json(store.createMechanism({ name, color: req.body.color || '#64748b', sort }));
+    if (mechanismTaken(req.project.id, name)) return res.status(400).json({ error: `${req.project.name} already has a mechanism called ${name}.` });
+    const sort = store.nextMechanismSort(req.project.id);
+    res.json(store.createMechanism({ name, color: req.body.color || '#64748b', sort, project_id: req.project.id }));
   }));
 
   app.patch('/api/mechanisms/:id', mentor, wrap((req, res) => {
-    res.json(store.updateMechanism(Number(req.params.id), pick(req.body, ['name', 'color', 'sort', 'budget_cents'])));
+    const mech = store.getMechanism(req.params.id);
+    if (!mech) return res.status(404).json({ error: 'Not found' });
+    const data = pick(req.body, ['name', 'color', 'sort', 'budget_cents']);
+    if ('name' in data) {
+      data.name = String(data.name || '').trim();
+      if (!data.name) return res.status(400).json({ error: 'Name required' });
+      if (mechanismTaken(mech.project_id, data.name, mech.id)) return res.status(400).json({ error: `There is already a mechanism called ${data.name} in this project.` });
+    }
+    res.json(store.updateMechanism(mech.id, data));
   }));
 
   app.delete('/api/mechanisms/:id', mentor, wrap((req, res) => {
@@ -220,24 +315,24 @@ export function createApp({
   // Orders
 
   app.get('/api/orders', (req, res) => {
-    res.json(store.listOrders());
+    res.json(store.listOrders(req.project.id));
   });
 
-  // Create one order. Writes the row, plus a status timestamp when the status isn't 'needed'.
-  const createOrder = (user, body) => {
+  // Create one order in a project. Writes the row, plus a status timestamp when the status isn't 'needed'.
+  const createOrder = (user, body, projectId) => {
     const data = buildOrderData(user, body, settings());
-    const row = store.insertOrder(data);
+    const row = store.insertOrder({ ...data, project_id: projectId });
     return data.status && data.status !== 'needed' ? store.updateOrder(row.id, {}, store.statusTimestamps(data.status)) : row;
   };
 
   app.post('/api/orders', wrap((req, res) => {
-    res.json(createOrder(req.user, req.body || {}));
+    res.json(createOrder(req.user, req.body || {}, req.project.id));
   }));
 
   // Create many at once (BOM import, restock).
   app.post('/api/orders/bulk', wrap((req, res) => {
     const list = Array.isArray(req.body?.orders) ? req.body.orders.slice(0, 500) : [];
-    res.json(store.transaction(() => list.map((o) => createOrder(req.user, o))));
+    res.json(store.transaction(() => list.map((o) => createOrder(req.user, o, req.project.id))));
   }));
 
   app.patch('/api/orders/:id', wrap((req, res) => {
@@ -331,10 +426,11 @@ export function createApp({
   }));
 
   app.get('/api/orders.csv', (req, res) => {
-    const mechs = Object.fromEntries(store.listMechanisms().map((m) => [m.id, m.name]));
+    const mechs = Object.fromEntries(store.listMechanisms(req.project.id).map((m) => [m.id, m.name]));
+    const slug = req.project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project';
     res.setHeader('Content-Type', 'text/csv');
-    res.setHeader('Content-Disposition', 'attachment; filename="orders.csv"');
-    res.send(ordersToCsv(store.listOrdersBySupplier(), mechs));
+    res.setHeader('Content-Disposition', `attachment; filename="orders-${slug}.csv"`);
+    res.send(ordersToCsv(store.listOrdersBySupplier(req.project.id), mechs));
   });
 
   // -------------------------------------------------------------------------
@@ -376,7 +472,7 @@ export function createApp({
         const inv = store.getInventory(id);
         if (!inv || !(Number(quantity) > 0)) continue;
         const data = pick(inv, ['name', 'description', 'supplier', 'sku', 'url', 'image', 'product_id', 'variant_id', 'variant_title', 'unit_price_cents', 'mechanism_id']);
-        created.push(createOrder(req.user, { ...data, quantity: Number(quantity), notes: `Restock (min ${inv.min_quantity}, had ${inv.quantity})` }));
+        created.push(createOrder(req.user, { ...data, quantity: Number(quantity), notes: `Restock (min ${inv.min_quantity}, had ${inv.quantity})` }, req.project.id));
       }
       return created;
     }));
@@ -385,14 +481,15 @@ export function createApp({
   // -------------------------------------------------------------------------
   // Custom parts (made in-house) and the manufacturing board
 
-  // Create one custom part. Throws a 400 HttpError when the name is missing.
-  const createCustom = (user, body) => {
+  // Create one custom part on a project's board. Throws a 400 HttpError when the name is missing.
+  const createCustom = (user, body, projectId) => {
     const data = pick(body, CUSTOM_FIELDS);
     if (!data.name?.trim()) throw new HttpError(400, 'Part name required');
     data.name = data.name.trim();
     if (!data.column_id) data.column_id = store.listBoardColumns()[0]?.id ?? null;
-    data.sort = store.nextCardSort(data.column_id);
+    data.sort = store.nextCardSort(data.column_id, projectId);
     data.created_by = user.id;
+    data.project_id = projectId;
     const row = store.insertCustomPart(data);
     return store.updateCustomPart(row.id, {}, store.columnTimestamps(row.column_id));
   };
@@ -432,14 +529,14 @@ export function createApp({
     };
     const files = group(store.listAttachedPartFiles());
     const tasks = group(store.listAllTasks());
-    res.json(store.listCustomParts().map((p) => ({ ...p, files: files.get(p.id) || [], tasks: tasks.get(p.id) || [] })));
+    res.json(store.listCustomParts(req.project.id).map((p) => ({ ...p, files: files.get(p.id) || [], tasks: tasks.get(p.id) || [] })));
   });
 
   // A new part can bring its first checklist tasks along (body.tasks), created in the same transaction.
   app.post('/api/custom-parts', wrap((req, res) => {
     const body = req.body || {};
     const part = store.transaction(() => {
-      const created = createCustom(req.user, body);
+      const created = createCustom(req.user, body, req.project.id);
       for (const t of Array.isArray(body.tasks) ? body.tasks.slice(0, 50) : []) {
         const task = addTask(req.user, created, t);
         // A task ticked before the part was first saved arrives already done.
@@ -453,7 +550,7 @@ export function createApp({
 
   app.post('/api/custom-parts/bulk', wrap((req, res) => {
     const list = Array.isArray(req.body?.parts) ? req.body.parts.slice(0, 500) : [];
-    res.json(store.transaction(() => list.map((p) => createCustom(req.user, p))));
+    res.json(store.transaction(() => list.map((p) => createCustom(req.user, p, req.project.id))));
   }));
 
   app.patch('/api/custom-parts/:id', wrap((req, res) => {
@@ -462,7 +559,7 @@ export function createApp({
     const data = pick(req.body, CUSTOM_FIELDS);
     if ('quantity_done' in data) data.quantity_done = Math.max(0, Number(data.quantity_done) || 0);
     const moved = 'column_id' in data && Number(data.column_id) !== part.column_id;
-    if (moved) data.sort = store.nextCardSort(data.column_id);
+    if (moved) data.sort = store.nextCardSort(data.column_id, part.project_id);
     const extra = [store.UPDATED_NOW];
     if (moved) extra.push(store.columnTimestamps(data.column_id));
     const updated = store.updateCustomPart(part.id, data, extra.join(', '));
@@ -476,7 +573,7 @@ export function createApp({
     if (!part) return res.status(404).json({ error: 'Not found' });
     const columnId = Number(req.body?.column_id);
     if (!store.listBoardColumns().some((c) => c.id === columnId)) return res.status(400).json({ error: 'Unknown column' });
-    const sort = computeCardSort(store.cardsInColumn(columnId, part.id), req.body?.before_id);
+    const sort = computeCardSort(store.cardsInColumn(columnId, part.id, part.project_id), req.body?.before_id);
     const extra = [store.UPDATED_NOW];
     if (columnId !== part.column_id) extra.push(store.columnTimestamps(columnId));
     res.json(store.updateCustomPart(part.id, { column_id: columnId, sort }, extra.join(', ')));
@@ -654,7 +751,7 @@ export function createApp({
     const { supplier, orderIds } = req.body || {};
     const rows = (orderIds?.length
       ? store.ordersByIds(orderIds.map(Number))
-      : store.ordersNeededFor(supplier))
+      : store.ordersNeededFor(supplier, req.project.id))
       .filter((r) => r.supplier === supplier && r.approval === 'approved');
     const items = rows.map((r) => ({
       orderIds: [r.id], name: r.name, quantity: r.quantity, variantId: r.variant_id, productId: r.product_id, sku: r.sku, url: r.url,

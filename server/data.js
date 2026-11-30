@@ -137,14 +137,73 @@ export function saveSettings(values) {
 }
 
 // ---------------------------------------------------------------------------
-// Mechanisms
+// Projects (one per robot or season)
 
-export function listMechanisms() {
-  return db.prepare('SELECT * FROM mechanisms ORDER BY sort, name').all();
+export function listProjects() {
+  return db.prepare('SELECT * FROM projects ORDER BY sort, id').all();
 }
 
-export function nextMechanismSort() {
-  return db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM mechanisms').get().s;
+export function getProject(id) {
+  return db.prepare('SELECT * FROM projects WHERE id = ?').get(Number(id));
+}
+
+export function nextProjectSort() {
+  return db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM projects').get().s;
+}
+
+export function createProject(fields) {
+  return insert('projects', fields);
+}
+
+export function updateProject(id, fields) {
+  return update('projects', Number(id), fields);
+}
+
+// How much is filed under a project (an empty project can be deleted).
+export function projectCounts(id) {
+  return {
+    orders: db.prepare('SELECT COUNT(*) AS n FROM orders WHERE project_id = ?').get(Number(id)).n,
+    parts: db.prepare('SELECT COUNT(*) AS n FROM custom_parts WHERE project_id = ?').get(Number(id)).n,
+  };
+}
+
+// Deletes a project and its mechanisms. Inventory tagged with one of those mechanisms keeps the item, untagged.
+export function deleteProject(id) {
+  return transaction(() => {
+    db.prepare('UPDATE inventory SET mechanism_id = NULL WHERE mechanism_id IN (SELECT id FROM mechanisms WHERE project_id = ?)').run(Number(id));
+    db.prepare('DELETE FROM mechanisms WHERE project_id = ?').run(Number(id));
+    remove('projects', Number(id));
+  });
+}
+
+// Give a new project the same mechanism names and colors as another (budgets start empty).
+export function copyMechanisms(fromProjectId, toProjectId) {
+  db.prepare('INSERT INTO mechanisms (name, color, sort, project_id) SELECT name, color, sort, ? FROM mechanisms WHERE project_id = ? ORDER BY sort, id')
+    .run(Number(toProjectId), Number(fromProjectId));
+}
+
+// ---------------------------------------------------------------------------
+// Mechanisms (each project has its own list)
+
+export function listMechanisms(projectId) {
+  return db.prepare('SELECT * FROM mechanisms WHERE project_id = ? ORDER BY sort, name').all(Number(projectId));
+}
+
+// Every project's mechanisms (shared inventory can be tagged with any of them).
+export function listAllMechanisms() {
+  return db.prepare('SELECT * FROM mechanisms ORDER BY project_id, sort, name').all();
+}
+
+export function getMechanism(id) {
+  return getById('mechanisms', Number(id));
+}
+
+export function findMechanismByName(projectId, name) {
+  return db.prepare('SELECT * FROM mechanisms WHERE project_id = ? AND name = ?').get(Number(projectId), name);
+}
+
+export function nextMechanismSort(projectId) {
+  return db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM mechanisms WHERE project_id = ?').get(Number(projectId)).s;
 }
 
 export function createMechanism(fields) {
@@ -261,13 +320,13 @@ export function statusTimestamps(status) {
   return '';
 }
 
-export function listOrders() {
-  return db.prepare('SELECT * FROM orders ORDER BY created_at DESC, id DESC').all();
+export function listOrders(projectId) {
+  return db.prepare('SELECT * FROM orders WHERE project_id = ? ORDER BY created_at DESC, id DESC').all(Number(projectId));
 }
 
-// Every order, grouped by supplier (CSV export).
-export function listOrdersBySupplier() {
-  return db.prepare('SELECT * FROM orders ORDER BY supplier, id').all();
+// A project's orders, grouped by supplier (CSV export).
+export function listOrdersBySupplier(projectId) {
+  return db.prepare('SELECT * FROM orders WHERE project_id = ? ORDER BY supplier, id').all(Number(projectId));
 }
 
 export function getOrder(id) {
@@ -290,8 +349,8 @@ export function ordersByIds(ids) {
   return db.prepare(`SELECT * FROM orders WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids);
 }
 
-export function ordersNeededFor(supplier) {
-  return db.prepare("SELECT * FROM orders WHERE supplier = ? AND status = 'needed'").all(supplier);
+export function ordersNeededFor(supplier, projectId) {
+  return db.prepare("SELECT * FROM orders WHERE supplier = ? AND status = 'needed' AND project_id = ?").all(supplier, Number(projectId));
 }
 
 // ---------------------------------------------------------------------------
@@ -339,22 +398,22 @@ export function findInventoryMatch({ supplier, variant_id, sku, name }) {
 // ---------------------------------------------------------------------------
 // Custom parts (made in-house) on the board
 
-export function listCustomParts() {
-  return db.prepare('SELECT * FROM custom_parts ORDER BY sort, id').all();
+export function listCustomParts(projectId) {
+  return db.prepare('SELECT * FROM custom_parts WHERE project_id = ? ORDER BY sort, id').all(Number(projectId));
 }
 
 export function getCustomPart(id) {
   return db.prepare('SELECT * FROM custom_parts WHERE id = ?').get(Number(id));
 }
 
-// Next position at the end of a column.
-export function nextCardSort(columnId) {
-  return db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM custom_parts WHERE column_id IS ?').get(columnId).s;
+// Next position at the end of a column on a project's board.
+export function nextCardSort(columnId, projectId) {
+  return db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM custom_parts WHERE column_id IS ? AND project_id = ?').get(columnId, Number(projectId)).s;
 }
 
-// Cards in a column, in board order, leaving out one card (the one being moved).
-export function cardsInColumn(columnId, exceptId) {
-  return db.prepare('SELECT id, sort FROM custom_parts WHERE column_id = ? AND id != ? ORDER BY sort, id').all(columnId, exceptId);
+// Cards in a column of a project's board, in board order, leaving out one card (the one being moved).
+export function cardsInColumn(columnId, exceptId, projectId) {
+  return db.prepare('SELECT id, sort FROM custom_parts WHERE column_id = ? AND id != ? AND project_id = ? ORDER BY sort, id').all(columnId, exceptId, Number(projectId));
 }
 
 export function insertCustomPart(fields) {

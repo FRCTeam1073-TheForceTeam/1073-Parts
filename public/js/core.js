@@ -28,10 +28,14 @@ export function setUnauthorizedHandler(fn) {
   onUnauthorized = fn;
 }
 
+// Every request says which project it's for (the one picked in the header), so orders, custom parts and
+// mechanisms come from, and are added to, that project.
 export async function api(method, url, body) {
+  const headers = body ? { 'Content-Type': 'application/json' } : {};
+  if (state.project) headers['X-Project'] = String(state.project);
   const res = await fetch(url, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
+    headers,
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -96,7 +100,10 @@ export const state = {
   view: prefs.get('view', 'board'),
   user: null,
   suppliers: [],
-  mechanisms: [],
+  project: prefs.get('project', null), // id of the project being worked on (saved per browser)
+  projects: [],
+  mechanisms: [], // the current project's
+  allMechanisms: [], // every project's (shared inventory can be tagged with any)
   settings: {},
   orders: [],
   inventory: [],
@@ -140,7 +147,26 @@ export const canEditOrder = (o) => isMentor() || (o.created_by === state.user?.i
 export const supplierByKey = (k) => state.suppliers.find((s) => s.key === k) ||
   (k ? state.suppliers.find((s) => s.custom && s.key.toLowerCase() === String(k).toLowerCase()) : undefined);
 export const supplierName = (k) => supplierByKey(k)?.name || k || 'No supplier';
-export const mechById = (id) => state.mechanisms.find((m) => m.id === id);
+export const mechById = (id) => state.mechanisms.find((m) => m.id === id) || state.allMechanisms.find((m) => m.id === id);
+export const currentProject = () => state.projects.find((p) => p.id === state.project) || null;
+export const projectName = (id) => state.projects.find((p) => p.id === id)?.name || '';
+// A mechanism's name, with its project added when it belongs to a different project than the one open.
+export function mechLabel(m) {
+  if (!m) return '';
+  return m.project_id && m.project_id !== state.project && projectName(m.project_id) ? `${m.name} (${projectName(m.project_id)})` : m.name;
+}
+// Query string for plain links (downloads) that can't send the X-Project header.
+export const projectQuery = () => (state.project ? `project=${state.project}` : '');
+
+// Switch the whole app to another project and reload its orders, board and budget.
+export async function setProject(id) {
+  state.project = Number(id);
+  prefs.set('project', state.project);
+  state.selected.clear();
+  state.ui.boardMech = '';
+  state.ui.orderMechanism = '';
+  await refresh();
+}
 export const approvalRequired = () => state.settings.require_approval === '1';
 export const personName = (id) => state.team.find((u) => u.id === id)?.display_name || null;
 export const processList = () => (state.settings.processes || '').split('\n').map((p) => p.trim()).filter(Boolean);
@@ -236,7 +262,12 @@ export async function loadAll() {
     key: v.name, name: v.name, website: v.website, color: v.color, platform: 'manual',
     custom: true, vendorId: v.id, searchable: false, cartMode: null,
   })));
+  // The server falls back to the first open project when the saved one is gone, so take its answer.
+  state.project = meta.project.id;
+  prefs.set('project', state.project);
+  state.projects = meta.projects;
   state.mechanisms = meta.mechanisms;
+  state.allMechanisms = meta.allMechanisms || meta.mechanisms;
   state.settings = meta.settings;
   state.orders = orders;
   state.inventory = inventory;
@@ -252,7 +283,105 @@ export async function refresh() {
   render();
 }
 
+// The project switcher in the top bar: a button that slides a menu open (a native <select> can't be styled or
+// animated). Archived projects stay reachable under their own heading. Keyboard: arrows move, Enter picks,
+// Escape closes; clicking anywhere else closes it too.
+let closeProjectMenu = null;
+function renderProjectSwitcher() {
+  const box = document.getElementById('project-box');
+  if (!box) return;
+  closeProjectMenu?.();
+  const current = currentProject();
+  const open = state.projects.filter((p) => !p.archived);
+  const archived = state.projects.filter((p) => p.archived);
+
+  const hadFocus = box.contains(document.activeElement); // keep keyboard focus here when the switcher is redrawn
+  const button = h('button', { type: 'button', class: 'project-btn', 'aria-haspopup': 'listbox', 'aria-expanded': 'false',
+    'aria-label': `Project: ${current?.name || 'none'}`,
+    title: 'Switch project. Orders, board and budget are kept per project; inventory is shared.' },
+  h('span', { class: 'project-btn-name' }, current?.name || 'Project'),
+  h('span', { class: 'project-chev', 'aria-hidden': 'true' }));
+
+  const item = (p) => h('li', { role: 'option', class: 'project-opt', tabindex: -1, 'data-id': p.id, 'aria-selected': String(p.id === state.project) },
+    h('span', { class: 'project-check', 'aria-hidden': 'true' }, p.id === state.project ? '✓' : ''),
+    h('span', { class: 'project-opt-name' }, p.name));
+  const manage = h('button', { type: 'button', class: 'project-manage', tabindex: -1 }, 'Manage projects…');
+  const menu = h('div', { class: 'project-menu' },
+    h('ul', { role: 'listbox', 'aria-label': 'Projects' },
+      open.map(item),
+      archived.length ? h('li', { class: 'project-group', role: 'presentation' }, 'Archived') : null,
+      archived.map(item)),
+    manage);
+
+  const options = () => [...menu.querySelectorAll('.project-opt'), manage];
+  const isOpen = () => box.classList.contains('open');
+  function onOutside(e) {
+    if (!box.contains(e.target)) close();
+  }
+  function close(focusButton = false) {
+    if (!isOpen()) return;
+    box.classList.remove('open');
+    button.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('mousedown', onOutside);
+    closeProjectMenu = null;
+    if (focusButton) button.focus();
+  }
+  function openMenu() {
+    box.classList.add('open');
+    button.setAttribute('aria-expanded', 'true');
+    document.addEventListener('mousedown', onOutside);
+    closeProjectMenu = close;
+    (menu.querySelector('[aria-selected="true"]') || options()[0])?.focus({ preventScroll: true });
+  }
+  function pick(id) {
+    close(true);
+    if (Number(id) !== state.project) attempt(() => setProject(id));
+  }
+
+  button.addEventListener('click', () => (isOpen() ? close() : openMenu()));
+  button.addEventListener('keydown', (e) => {
+    if (['ArrowDown', 'ArrowUp'].includes(e.key) && !isOpen()) {
+      e.preventDefault();
+      openMenu();
+    }
+  });
+  menu.addEventListener('click', (e) => {
+    const opt = e.target.closest('.project-opt');
+    if (opt) pick(opt.dataset.id);
+  });
+  manage.addEventListener('click', () => {
+    close();
+    prefs.set('settingsSection', 'projects');
+    state.view = 'settings';
+    prefs.set('view', 'settings');
+    render();
+  });
+  menu.addEventListener('keydown', (e) => {
+    const list = options();
+    const at = list.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      list[(at + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length].focus();
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      list[e.key === 'Home' ? 0 : list.length - 1].focus();
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      document.activeElement.click();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      close(true);
+    } else if (e.key === 'Tab') {
+      close();
+    }
+  });
+
+  box.replaceChildren(button, menu);
+  if (hadFocus) button.focus({ preventScroll: true });
+}
+
 export function render() {
+  renderProjectSwitcher();
   const pending = state.orders.filter((o) => o.approval === 'pending').length;
   document.querySelectorAll('#tabs button').forEach((b) => {
     b.classList.toggle('active', b.dataset.view === state.view);
@@ -278,7 +407,7 @@ export function groupItems(items, key) {
     if (key === 'mechanism') {
       const m = mechById(it.mechanism_id);
       gk = m ? 'm' + m.id : 'none';
-      label = m ? m.name : 'Unassigned';
+      label = m ? mechLabel(m) : 'Unassigned';
       color = m?.color || '#94a3b8';
     } else if (key === 'supplier') {
       gk = it.supplier || 'none';
@@ -299,7 +428,8 @@ export function groupItems(items, key) {
     if (!groups.has(gk)) groups.set(gk, { key: gk, label, color, items: [] });
     groups.get(gk).items.push(it);
   }
-  const order = key === 'mechanism' ? state.mechanisms.map((m) => 'm' + m.id) : key === 'status' ? ['needed', 'ordered', 'arrived'] : null;
+  const mechOrder = [...state.mechanisms, ...state.allMechanisms.filter((m) => m.project_id !== state.project)];
+  const order = key === 'mechanism' ? mechOrder.map((m) => 'm' + m.id) : key === 'status' ? ['needed', 'ordered', 'arrived'] : null;
   return [...groups.values()].sort((a, b) => {
     if (a.key === 'none') return 1;
     if (b.key === 'none') return -1;
@@ -495,4 +625,41 @@ export function setSize(s) {
   prefs.set('size', s);
   if (s === 'auto') delete document.documentElement.dataset.size;
   else document.documentElement.dataset.size = s;
+}
+
+// ---------------------------------------------------------------------------
+// Moving orders and custom parts to another project (mentors)
+
+export const canMoveBetweenProjects = () => isMentor() && state.projects.length > 1;
+
+// What a move did, in words: "Moved 3 orders and 1 part to 2027 Robot. 2 lost their mechanism..."
+export function moveSummary(result, projectLabel) {
+  const what = [result.orders && plural(result.orders, 'order'), result.parts && plural(result.parts, 'part')].filter(Boolean).join(' and ');
+  if (!what) return `Nothing to move: already in ${projectLabel}.`;
+  const lost = result.unassigned
+    ? ` ${result.unassigned} ${result.unassigned === 1 ? 'is' : 'are'} now Unassigned (${projectLabel} has no mechanism with the same name).` : '';
+  return `Moved ${what} to ${projectLabel}.${lost}`;
+}
+
+// Dialog: pick the project to move these orders / custom parts to. `label` says what is being moved.
+export function openMoveToProject(label, { orderIds = [], partIds = [] }) {
+  const others = state.projects.filter((p) => p.id !== state.project);
+  const target = h('select', { 'aria-label': 'Move to project' },
+    others.filter((p) => !p.archived).map((p) => h('option', { value: p.id }, p.name)),
+    others.some((p) => p.archived) ? h('optgroup', { label: 'Archived' }, others.filter((p) => p.archived).map((p) => h('option', { value: p.id }, p.name))) : null);
+  openModal('Move to another project', h('div', { class: 'form' },
+    h('p', { class: 'full' }, h('strong', {}, label)),
+    field('Move to', target, 'full'),
+    h('p', { class: 'full note' }, 'Each one keeps its mechanism if the other project has one with the same name; otherwise it becomes Unassigned. Custom parts keep their stage and go to the bottom of that column.')), [
+    h('button', { class: 'btn', onclick: closeModal }, 'Cancel'),
+    h('button', { class: 'btn primary', onclick: async () => {
+      const project = state.projects.find((p) => p.id === Number(target.value));
+      const result = await attempt(() => api('POST', `/api/projects/${project.id}/move`, { order_ids: orderIds, part_ids: partIds }));
+      if (!result) return;
+      closeModal();
+      toast(moveSummary(result, project.name));
+      refresh();
+    } }, 'Move'),
+  ], 'narrow');
+  target.focus();
 }

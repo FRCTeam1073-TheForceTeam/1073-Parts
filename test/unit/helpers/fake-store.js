@@ -1,7 +1,14 @@
 // In-memory stand-in for server/data.js, covering the calls the route tests make.
 // Every write is recorded in `calls` so tests can assert on what the route asked the store to do.
-export function makeFakeStore({ settings = {}, users = [], orders = [], mechanisms = [], inventory = [], columns = [], customParts = [], tasks = [] } = {}) {
+// Projects: rows given without a project_id belong to project 1, the default project.
+export const DEFAULT_PROJECT = { id: 1, name: '2026 Robot', budget_cents: null, archived: 0, sort: 0 };
+
+export function makeFakeStore({
+  settings = {}, users = [], orders = [], mechanisms = [], inventory = [], columns = [], customParts = [], tasks = [],
+  projects = [DEFAULT_PROJECT],
+} = {}) {
   const s = {
+    projects: projects.map((p) => ({ archived: 0, budget_cents: null, ...p })),
     settings: { require_approval: '0', approval_threshold_cents: '0', processes: '', ...settings },
     users: users.map((u) => ({ disabled: 0, ...u })),
     orders: orders.map((o) => ({ ...o })),
@@ -17,6 +24,7 @@ export function makeFakeStore({ settings = {}, users = [], orders = [], mechanis
   const nextId = () => ++s.lastId;
   const byId = (list, id) => list.find((x) => x.id === Number(id)) ?? null;
   const record = (op, ...args) => s.calls.push({ op, args });
+  const inProject = (row, projectId) => (row.project_id ?? 1) === Number(projectId ?? 1);
 
   const store = {
     APPROVED_NOW: 'approved_at = NOW',
@@ -54,12 +62,55 @@ export function makeFakeStore({ settings = {}, users = [], orders = [], mechanis
       record('deleteUser', id);
     },
 
-    listMechanisms: () => s.mechanisms.slice(),
+    listProjects: () => s.projects.slice().sort((a, b) => a.sort - b.sort || a.id - b.id),
+    getProject: (id) => byId(s.projects, id),
+    nextProjectSort: () => Math.max(0, ...s.projects.map((p) => p.sort)) + 1,
+    createProject: (data) => {
+      const row = { id: nextId(), archived: 0, ...data };
+      s.projects.push(row);
+      record('createProject', data);
+      return row;
+    },
+    updateProject: (id, data) => {
+      const p = byId(s.projects, id);
+      Object.assign(p, data);
+      record('updateProject', id, data);
+      return p;
+    },
+    projectCounts: (id) => ({ orders: s.orders.filter((o) => inProject(o, id)).length, parts: s.customParts.filter((p) => inProject(p, id)).length }),
+    deleteProject: (id) => {
+      s.mechanisms = s.mechanisms.filter((m) => !inProject(m, id));
+      s.projects = s.projects.filter((p) => p.id !== Number(id));
+      record('deleteProject', id);
+    },
+    copyMechanisms: (fromId, toId) => {
+      for (const m of s.mechanisms.filter((x) => inProject(x, fromId))) s.mechanisms.push({ id: nextId(), name: m.name, color: m.color, sort: m.sort, project_id: Number(toId) });
+      record('copyMechanisms', fromId, toId);
+    },
+
+    listMechanisms: (projectId) => s.mechanisms.filter((m) => inProject(m, projectId)),
+    listAllMechanisms: () => s.mechanisms.slice(),
+    getMechanism: (id) => byId(s.mechanisms, id),
+    findMechanismByName: (projectId, name) => s.mechanisms.find((m) => inProject(m, projectId) && m.name === name) ?? null,
+    nextMechanismSort: (projectId) => Math.max(0, ...s.mechanisms.filter((m) => inProject(m, projectId)).map((m) => m.sort || 0)) + 1,
+    createMechanism: (data) => {
+      const row = { id: nextId(), ...data };
+      s.mechanisms.push(row);
+      record('createMechanism', data);
+      return row;
+    },
+    updateMechanism: (id, data) => {
+      const m = byId(s.mechanisms, id);
+      Object.assign(m, data);
+      record('updateMechanism', id, data);
+      return m;
+    },
 
     getOrder: (id) => byId(s.orders, id),
-    listOrdersBySupplier: () => s.orders.slice().sort((a, b) => String(a.supplier).localeCompare(String(b.supplier))),
+    listOrders: (projectId) => s.orders.filter((o) => inProject(o, projectId)),
+    listOrdersBySupplier: (projectId) => s.orders.filter((o) => inProject(o, projectId)).sort((a, b) => String(a.supplier).localeCompare(String(b.supplier))),
     ordersByIds: (ids) => s.orders.filter((o) => ids.includes(o.id)),
-    ordersNeededFor: (supplier) => s.orders.filter((o) => o.supplier === supplier && o.status === 'needed'),
+    ordersNeededFor: (supplier, projectId) => s.orders.filter((o) => o.supplier === supplier && o.status === 'needed' && inProject(o, projectId)),
     insertOrder: (data) => {
       const row = { id: nextId(), status: 'needed', ...data };
       s.orders.push(row);
@@ -102,12 +153,12 @@ export function makeFakeStore({ settings = {}, users = [], orders = [], mechanis
     },
 
     listBoardColumns: () => s.columns.slice(),
-    nextCardSort: (columnId) => {
-      const sorts = s.customParts.filter((p) => p.column_id === Number(columnId)).map((p) => p.sort);
+    nextCardSort: (columnId, projectId) => {
+      const sorts = s.customParts.filter((p) => p.column_id === Number(columnId) && inProject(p, projectId)).map((p) => p.sort);
       return sorts.length ? Math.max(...sorts) + 1 : 1;
     },
-    cardsInColumn: (columnId, excludeId) => s.customParts
-      .filter((p) => p.column_id === Number(columnId) && p.id !== Number(excludeId))
+    cardsInColumn: (columnId, excludeId, projectId) => s.customParts
+      .filter((p) => p.column_id === Number(columnId) && p.id !== Number(excludeId) && inProject(p, projectId))
       .sort((a, b) => a.sort - b.sort),
     getCustomPart: (id) => byId(s.customParts, id),
     insertCustomPart: (data) => {
@@ -122,7 +173,7 @@ export function makeFakeStore({ settings = {}, users = [], orders = [], mechanis
       record('updateCustomPart', id, data, extra);
       return p;
     },
-    listCustomParts: () => s.customParts.slice(),
+    listCustomParts: (projectId) => s.customParts.filter((p) => inProject(p, projectId)),
     listAttachedPartFiles: () => [],
     listPartFilesFor: () => [],
     attachPartFile: (partId, fileId, userId) => record('attachPartFile', partId, fileId, userId),

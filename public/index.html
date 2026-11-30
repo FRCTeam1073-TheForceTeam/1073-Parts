@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>1073 Parts</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232563eb'/><text x='16' y='22' font-size='14' font-family='Arial' font-weight='700' text-anchor='middle' fill='white'>1073</text></svg>">
+  <!-- Inter, from Google Fonts. Without internet the app falls back to the system font. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300..700&display=swap">
   <link rel="stylesheet" href="/styles.css">
   <script type="importmap">
     { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
@@ -22,6 +26,7 @@
 <body>
   <header class="topbar signed-out">
     <div class="brand"><span class="logo">1073</span> Parts</div>
+    <div class="project-box" id="project-box"></div>
     <nav class="tabs" id="tabs">
       <button data-view="board">Board</button>
       <button data-view="orders">Orders</button>

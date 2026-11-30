@@ -1,7 +1,7 @@
 // Add/edit dialog for custom (made in-house) parts.
 import {
   h, fill, api, toast, attempt, state, PRIORITIES, openModal, closeModal, refresh, render, field,
-  isMentor, processList, photoPicker,
+  isMentor, processList, photoPicker, canMoveBetweenProjects, openMoveToProject,
 } from './core.js';
 import { openViewer, isViewable, renderThumbnail } from './viewer.js';
 import { stageOf, taskCounts } from './board.js';
@@ -292,6 +292,8 @@ export function openCustomPartModal(existing = null, seed = {}) {
       closeModal();
       refresh();
     } }, 'Delete') : null,
+    existing && canMoveBetweenProjects()
+      ? h('button', { class: 'btn', title: 'Move this part to another project\'s board', onclick: () => openMoveToProject(existing.name, { partIds: [existing.id] }) }, 'Move to project…') : null,
     h('button', { class: 'btn', onclick: closeModal }, 'Cancel'),
     h('button', { class: 'btn primary', onclick: save }, existing ? 'Save' : 'Add part'),
   ], 'part-dialog');

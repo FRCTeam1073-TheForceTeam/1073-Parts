@@ -201,3 +201,67 @@ export function buildTaskPatch(body = {}) {
 export function canDeleteTask(user, task, part) {
   return isAtLeast(user, 'mentor') || task.created_by === user.id || part?.created_by === user.id;
 }
+
+// ---------------------------------------------------------------------------
+// Projects (one per robot or season). Orders, custom parts, mechanisms and the budget belong to a project;
+// inventory, board stages, the team and suppliers are shared by all of them.
+
+export const PROJECT_NAME_MAX = 60;
+
+// The project a request works in: the one asked for (by id) if it exists, otherwise the first project that
+// isn't archived, otherwise the first one. Archived projects can still be opened by asking for them by id.
+// `projects` is in display order. Returns undefined only when there are no projects at all.
+export function pickProject(projects, requestedId) {
+  const id = Number(requestedId);
+  return (Number.isInteger(id) && projects.find((p) => p.id === id)) || projects.find((p) => !p.archived) || projects[0];
+}
+
+function projectName(value) {
+  const name = String(value ?? '').trim();
+  if (!name) throw new HttpError(400, 'Project name is required');
+  if (name.length > PROJECT_NAME_MAX) throw new HttpError(400, `Keep a project name under ${PROJECT_NAME_MAX} characters`);
+  return name;
+}
+
+// Budget in cents: a whole number of cents, zero or more, or null for "no budget set".
+function budgetCents(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0) throw new HttpError(400, 'Budget must be zero or more');
+  return n;
+}
+
+// A new project from a request body: { name, budget_cents }.
+export function buildProjectData(body = {}) {
+  return { name: projectName(body.name), budget_cents: budgetCents(body.budget_cents) };
+}
+
+// Changes to a project: any of name, budget_cents, archived. Keys not in the body are left out.
+export function buildProjectPatch(body = {}) {
+  const out = {};
+  if ('name' in body) out.name = projectName(body.name);
+  if ('budget_cents' in body) out.budget_cents = budgetCents(body.budget_cents);
+  if ('archived' in body) out.archived = body.archived ? 1 : 0;
+  return out;
+}
+
+// Why a project can't be archived or deleted, or null when it can. `projects` is every project.
+// The team always keeps at least one project that isn't archived, and only an empty project can be deleted.
+export function projectChangeBlocked(projects, project, change, { orders = 0, parts = 0 } = {}) {
+  const othersActive = projects.some((p) => p.id !== project.id && !p.archived);
+  if (change === 'archive' && !project.archived && !othersActive) return 'Keep at least one project open. Add the next one before archiving this.';
+  if (change === 'delete') {
+    if (projects.length <= 1) return 'The team needs at least one project.';
+    if (!project.archived && !othersActive) return 'Keep at least one project open. Add the next one before deleting this.';
+    if (orders || parts) return `This project still has ${[orders && `${orders} order${orders === 1 ? '' : 's'}`, parts && `${parts} custom part${parts === 1 ? '' : 's'}`].filter(Boolean).join(' and ')}. Archive it instead, or delete those first.`;
+  }
+  return null;
+}
+
+// Moving an order or part to another project: it keeps its mechanism when the other project has one with the
+// same name (ignoring case and spaces at the ends), otherwise it becomes Unassigned. Returns the id or null.
+export function matchMechanism(mechanism, targetMechanisms) {
+  if (!mechanism) return null;
+  const key = (m) => String(m.name || '').trim().toLowerCase();
+  return targetMechanisms.find((m) => key(m) === key(mechanism))?.id ?? null;
+}

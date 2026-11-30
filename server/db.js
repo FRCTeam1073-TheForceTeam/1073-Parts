@@ -13,7 +13,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS mechanisms (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,             -- unique within a project (see the projects section below)
     color TEXT NOT NULL DEFAULT '#64748b',
     sort INTEGER NOT NULL DEFAULT 0
   );
@@ -230,3 +230,73 @@ if (!db.prepare('PRAGMA table_info(part_tasks)').all().some((c) => c.name === 'c
   addColumn('part_tasks', 'column_id', 'INTEGER REFERENCES board_columns(id) ON DELETE SET NULL');
   db.exec('UPDATE part_tasks SET column_id = (SELECT column_id FROM custom_parts WHERE custom_parts.id = part_tasks.custom_part_id)');
 }
+
+// ---------------------------------------------------------------------------
+// Projects: one per robot or season, each with its own orders, custom parts, mechanisms and budget.
+// Inventory, board stages, the team and suppliers are shared by every project.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    budget_cents INTEGER,
+    archived INTEGER NOT NULL DEFAULT 0,
+    sort INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
+// The first project takes over the old team-wide season name and budget, so nothing is lost on upgrade.
+if (db.prepare('SELECT COUNT(*) AS n FROM projects').get().n === 0) {
+  const saved = (key) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value;
+  const budget = saved('season_budget_cents');
+  db.prepare('INSERT INTO projects (name, budget_cents, sort) VALUES (?, ?, 0)')
+    .run(saved('season_name') || SETTING_DEFAULTS.season_name, budget === undefined || budget === '' ? null : Number(budget));
+}
+
+addColumn('orders', 'project_id', 'INTEGER REFERENCES projects(id)');
+addColumn('custom_parts', 'project_id', 'INTEGER REFERENCES projects(id)');
+addColumn('mechanisms', 'project_id', 'INTEGER REFERENCES projects(id)');
+
+// Mechanism names used to be unique across the whole team; now they only need to be unique within a project
+// (the 2025 and 2026 robots can both have an "Intake"). SQLite can't drop a UNIQUE constraint, so the table is
+// rebuilt once, keeping every id so orders, parts and inventory still point at the same mechanisms.
+const mechSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'mechanisms'").get().sql;
+if (/name\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(mechSql)) {
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    db.exec(`
+      BEGIN;
+      CREATE TABLE mechanisms_rebuild (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#64748b',
+        sort INTEGER NOT NULL DEFAULT 0,
+        budget_cents INTEGER,
+        project_id INTEGER REFERENCES projects(id)
+      );
+      INSERT INTO mechanisms_rebuild (id, name, color, sort, budget_cents, project_id)
+        SELECT id, name, color, sort, budget_cents, project_id FROM mechanisms;
+      DROP TABLE mechanisms;
+      ALTER TABLE mechanisms_rebuild RENAME TO mechanisms;
+      COMMIT;
+    `);
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+// Rows from before projects existed (and the seeded mechanisms) belong to the first project.
+{
+  const first = db.prepare('SELECT id FROM projects ORDER BY sort, id LIMIT 1').get().id;
+  for (const table of ['orders', 'custom_parts', 'mechanisms']) {
+    db.prepare(`UPDATE ${table} SET project_id = ? WHERE project_id IS NULL`).run(first);
+  }
+}
+db.exec(`
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_mechanisms_project_name ON mechanisms(project_id, name);
+  CREATE INDEX IF NOT EXISTS idx_orders_project ON orders(project_id);
+  CREATE INDEX IF NOT EXISTS idx_custom_parts_project ON custom_parts(project_id);
+`);

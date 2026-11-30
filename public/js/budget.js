@@ -1,7 +1,7 @@
-// Budget tab: season budget vs. spent / committed, by mechanism, supplier and month.
+// Budget tab: the open project's budget vs. spent / committed, by mechanism, supplier and month.
 import {
   h, api, money, toCents, fromCents, lineTotal, attempt, state, supplierName, supplierByKey,
-  mechById, refresh, stat, isMentor, openModal, closeModal, field,
+  mechById, refresh, stat, isMentor, openModal, closeModal, field, currentProject,
 } from './core.js';
 
 // Spent = ordered or arrived. Committed = approved but not ordered yet. Pending = awaiting approval.
@@ -65,13 +65,16 @@ function editMechBudget(m) {
   input.focus();
 }
 
-function editSeasonBudget() {
-  const name = h('input', { type: 'text', value: state.settings.season_name });
-  const amount = h('input', { type: 'number', min: 0, step: '1', value: fromCents(state.settings.season_budget_cents) });
-  openModal('Season budget', h('div', { class: 'form' }, field('Season', name), field('Total budget ($)', amount)), [
+// Each project has its own name and total budget.
+function editProjectBudget() {
+  const project = currentProject();
+  const name = h('input', { type: 'text', value: project.name });
+  const amount = h('input', { type: 'number', min: 0, step: '1', value: fromCents(project.budget_cents) });
+  openModal('Project budget', h('div', { class: 'form' }, field('Project', name), field('Total budget ($)', amount)), [
     h('button', { class: 'btn', onclick: closeModal }, 'Cancel'),
     h('button', { class: 'btn primary', onclick: async () => {
-      await attempt(() => api('PUT', '/api/settings', { season_name: name.value.trim(), season_budget_cents: toCents(amount.value) ?? '' }), 'Saved');
+      const ok = await attempt(() => api('PATCH', `/api/projects/${project.id}`, { name: name.value.trim(), budget_cents: toCents(amount.value) }), 'Saved');
+      if (!ok) return;
       closeModal();
       refresh();
     } }, 'Save'),
@@ -82,16 +85,17 @@ function editSeasonBudget() {
 export function renderBudget() {
   const mentor = isMentor();
   const all = bucket(state.orders);
-  const budget = state.settings.season_budget_cents === '' ? null : Number(state.settings.season_budget_cents);
+  const project = currentProject();
+  const budget = project?.budget_cents ?? null;
   const left = budget != null ? budget - all.spent - all.committed : null;
 
   const head = h('div', { class: 'toolbar' },
-    h('h2', { class: 'page-title' }, state.settings.season_name || 'Season'),
+    h('h2', { class: 'page-title' }, project?.name || 'Project'),
     h('div', { class: 'grow' }),
-    mentor ? h('button', { class: 'btn', onclick: editSeasonBudget }, budget == null ? 'Set season budget' : 'Edit season budget') : null);
+    mentor ? h('button', { class: 'btn', onclick: editProjectBudget }, budget == null ? 'Set project budget' : 'Edit project budget') : null);
 
   const stats = h('div', { class: 'stats' },
-    stat('Season budget', budget == null ? 'Not set' : money(budget)),
+    stat('Project budget', budget == null ? 'Not set' : money(budget)),
     stat('Spent', money(all.spent)),
     stat('Committed', money(all.committed)),
     budget != null

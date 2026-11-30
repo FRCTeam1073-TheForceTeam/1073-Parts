@@ -6,15 +6,24 @@ export const makeUser = (data, overrides = {}) => data.createUser({
   username: uniq('user'), display_name: 'Test Person', password_hash: 'not-a-real-hash', role: 'student', ...overrides,
 });
 
-export const makeOrder = (data, overrides = {}) => data.insertOrder({ name: uniq('part'), quantity: 1, ...overrides });
+export const makeProject = (data, name = uniq('project'), overrides = {}) => data.createProject({ name, sort: data.nextProjectSort(), ...overrides });
+
+// The project rows go in when a test doesn't say: the first project, made if the table is empty.
+export const homeProject = (data) => data.listProjects()[0] || makeProject(data, 'Home');
+
+export const makeOrder = (data, overrides = {}) => data.insertOrder({ name: uniq('part'), quantity: 1, project_id: homeProject(data).id, ...overrides });
 
 export const makeInventory = (data, overrides = {}) => data.insertInventory({ name: uniq('item'), quantity: 0, ...overrides });
 
 export const makeColumn = (data, name = uniq('column')) => data.createBoardColumn({ name, sort: data.nextBoardColumnSort() });
 
-export const makeMechanism = (data, name = uniq('mechanism')) => data.createMechanism({ name, sort: data.nextMechanismSort() });
+export const makeMechanism = (data, name = uniq('mechanism'), project = homeProject(data)) =>
+  data.createMechanism({ name, sort: data.nextMechanismSort(project.id), project_id: project.id });
 
 // A custom part at the end of the given column.
-export const makePart = (data, column, overrides = {}) => data.insertCustomPart({
-  name: uniq('part'), quantity: 1, column_id: column.id, sort: data.nextCardSort(column.id), ...overrides,
-});
+export const makePart = (data, column, overrides = {}) => {
+  const projectId = overrides.project_id ?? homeProject(data).id;
+  return data.insertCustomPart({
+    name: uniq('part'), quantity: 1, column_id: column.id, sort: data.nextCardSort(column.id, projectId), project_id: projectId, ...overrides,
+  });
+};

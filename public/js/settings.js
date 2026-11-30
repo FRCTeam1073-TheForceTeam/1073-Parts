@@ -1,7 +1,7 @@
 // Settings tab: your account, team members, approval rules, mechanisms, suppliers.
 import {
   h, api, money, toCents, fromCents, attempt, state, ROLE_LABEL, refresh, can, isMentor,
-  openModal, closeModal, field, toast, prefs, setTheme, setSize, seg, render,
+  openModal, closeModal, field, toast, prefs, setTheme, setSize, seg, render, currentProject, setProject,
 } from './core.js';
 
 function accountCard() {
@@ -101,6 +101,41 @@ function approvalCard() {
     } }, 'Save')));
 }
 
+// Projects: one per robot or season. Each has its own board, orders, mechanisms and budget; inventory is shared.
+function projectsCard() {
+  const mentor = isMentor();
+  const rows = state.projects.map((p) => h('div', { class: 'project-row' + (p.archived ? ' archived' : '') },
+    h('input', { type: 'text', value: p.name, disabled: !mentor, 'aria-label': 'Project name',
+      onchange: (e) => attempt(() => api('PATCH', `/api/projects/${p.id}`, { name: e.target.value }), 'Renamed').then(refresh) }),
+    p.id === state.project ? h('span', { class: 'pill' }, 'Open now')
+      : h('button', { class: 'btn small', onclick: () => attempt(() => setProject(p.id)) }, 'Open'),
+    p.archived ? h('span', { class: 'pill' }, 'Archived') : null,
+    mentor ? h('button', { class: 'btn small', title: p.archived ? 'Show it in the project list again' : 'Hide it from the project list; nothing is deleted',
+      onclick: () => attempt(() => api('PATCH', `/api/projects/${p.id}`, { archived: !p.archived }), p.archived ? 'Restored' : 'Archived').then(refresh) },
+    p.archived ? 'Restore' : 'Archive') : null,
+    mentor ? h('button', { class: 'btn small danger', title: 'Only an empty project can be deleted', onclick: async () => {
+      if (!confirm(`Delete the project "${p.name}" and its mechanisms? This can't be undone.`)) return;
+      if (await attempt(() => api('DELETE', `/api/projects/${p.id}`), 'Project deleted')) refresh();
+    } }, 'Delete') : null));
+
+  const newName = h('input', { type: 'text', placeholder: 'e.g. 2027 Robot', 'aria-label': 'New project name' });
+  const copy = h('input', { type: 'checkbox', checked: true });
+  const add = async () => {
+    const name = newName.value.trim();
+    if (!name) return newName.focus();
+    const created = await attempt(() => api('POST', '/api/projects', { name, copy_mechanisms: copy.checked }), `Added ${name}`);
+    if (created) await attempt(() => setProject(created.id));
+  };
+  newName.addEventListener('keydown', (e) => e.key === 'Enter' && add());
+
+  return h('div', { class: 'card' }, h('h3', {}, 'Projects'),
+    h('p', { class: 'note' }, 'One per robot or season. Each project has its own board, orders, mechanisms and budget. Inventory, board stages and the team are shared. Switch projects from the menu next to the logo.'),
+    rows,
+    mentor ? h('div', { class: 'project-add' },
+      h('div', { class: 'mech-row' }, newName, h('button', { class: 'btn primary small', onclick: add }, 'Add project')),
+      h('label', { class: 'check-label' }, copy, `Start with the same mechanisms as ${currentProject()?.name || 'this project'}`)) : null);
+}
+
 function mechanismsCard() {
   const mentor = isMentor();
   const mechList = h('div', {}, state.mechanisms.map((m) => h('div', { class: 'mech-row' },
@@ -122,8 +157,8 @@ function mechanismsCard() {
   };
   newName.addEventListener('keydown', (e) => e.key === 'Enter' && add());
 
-  return h('div', { class: 'card' }, h('h3', {}, 'Mechanisms'),
-    h('p', { class: 'note' }, 'Used to group parts and inventory. Set per-mechanism budgets on the Budget tab.'),
+  return h('div', { class: 'card' }, h('h3', {}, `Mechanisms · ${currentProject()?.name || ''}`),
+    h('p', { class: 'note' }, 'Each project has its own mechanisms. Used to group parts and inventory. Set per-mechanism budgets on the Budget tab.'),
     mechList,
     mentor ? h('div', { class: 'mech-row' }, newColor, newName, h('button', { class: 'btn primary small', onclick: add }, 'Add')) : null);
 }
@@ -260,16 +295,49 @@ function backupCard() {
     h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '/api/admin/backup' }, 'Download backup')));
 }
 
+// Settings: a side menu of sections (grouped by what they're about) and one section shown at a time.
+// Each section is made of the cards above; only sections this person may use are listed.
+const SETTINGS_SECTIONS = [
+  { group: 'You', items: [
+    { id: 'account', label: 'Account', cards: () => [accountCard()] },
+    { id: 'appearance', label: 'Appearance', cards: () => [appearanceCard()] },
+  ] },
+  { group: 'Robot', items: [
+    { id: 'projects', label: 'Projects', cards: () => [projectsCard()] },
+    { id: 'mechanisms', label: 'Mechanisms', title: () => `Mechanisms for ${currentProject()?.name || 'this project'}`, cards: () => [mechanismsCard()] },
+    { id: 'board', label: 'Board stages', show: isMentor, cards: () => [boardCard()] },
+  ] },
+  { group: 'Team', items: [
+    { id: 'team', label: 'Members', show: isMentor, cards: () => [teamCard()] },
+    { id: 'approvals', label: 'Approvals', show: isMentor, cards: () => [approvalCard()] },
+  ] },
+  { group: 'Buying', items: [
+    { id: 'suppliers', label: 'Suppliers', cards: () => [suppliersCard(), vendorsCard()] },
+  ] },
+  { group: 'System', items: [
+    { id: 'onshape', label: 'Onshape', show: () => can('admin'), cards: () => [onshapeCard()] },
+    { id: 'backup', label: 'Backup', show: () => can('admin'), cards: () => [backupCard()] },
+  ] },
+];
+
 export function renderSettings() {
-  return h('div', { class: 'settings-grid' },
-    accountCard(),
-    appearanceCard(),
-    isMentor() ? teamCard() : null,
-    isMentor() ? approvalCard() : null,
-    isMentor() ? boardCard() : null,
-    can('admin') ? onshapeCard() : null,
-    can('admin') ? backupCard() : null,
-    mechanismsCard(),
-    vendorsCard(),
-    suppliersCard());
+  const groups = SETTINGS_SECTIONS
+    .map((g) => ({ ...g, items: g.items.filter((s) => !s.show || s.show()) }))
+    .filter((g) => g.items.length);
+  const all = groups.flatMap((g) => g.items);
+  const current = all.find((s) => s.id === prefs.get('settingsSection', 'account')) || all[0];
+
+  const nav = h('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' },
+    groups.map((g) => h('div', { class: 'settings-nav-group' },
+      h('div', { class: 'settings-nav-title' }, g.group),
+      g.items.map((s) => h('button', {
+        type: 'button', class: 'settings-nav-item' + (s === current ? ' active' : ''), 'aria-current': s === current ? 'page' : null,
+        onclick: () => { prefs.set('settingsSection', s.id); render(); },
+      }, s.label)))));
+
+  return h('div', { class: 'settings-layout' },
+    nav,
+    h('div', { class: 'settings-content' },
+      h('h1', { class: 'settings-title' }, current.title?.() || current.label),
+      current.cards()));
 }

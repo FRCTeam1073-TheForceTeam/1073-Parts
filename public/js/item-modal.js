@@ -2,7 +2,8 @@
 import {
   h, fill, api, money, toCents, fromCents, toast, prefs, state, STATUS_LABEL, PRIORITIES,
   supplierByKey, supplierName, variantUrl, inventoryFor, stockPill, openModal, closeModal, refresh,
-  isMentor, approvalRequired, field, canEditOrder, photoPicker,
+  isMentor, approvalRequired, field, canEditOrder, photoPicker, mechById, mechLabel,
+  canMoveBetweenProjects, openMoveToProject,
 } from './core.js';
 import { rejectRequest } from './orders.js';
 
@@ -33,8 +34,10 @@ export function openItemModal(mode, existing = null, seed = null) {
     sku: h('input', { type: 'text', value: src.sku || '' }),
     price: h('input', { type: 'number', min: 0, step: '0.01', value: fromCents(src.unit_price_cents) }),
     quantity: h('input', { type: 'number', min: 0, value: existing ? existing.quantity : 1 }),
+    // The open project's mechanisms, plus the one already set if it belongs to another project (shared inventory).
     mechanism: h('select', {}, h('option', { value: '' }, 'Unassigned'),
-      state.mechanisms.map((m) => h('option', { value: m.id, selected: f.mechanism_id === m.id }, m.name))),
+      [...state.mechanisms, ...[mechById(f.mechanism_id)].filter((m) => m && !state.mechanisms.includes(m))]
+        .map((m) => h('option', { value: m.id, selected: f.mechanism_id === m.id }, mechLabel(m)))),
     status: h('select', {}, Object.entries(STATUS_LABEL).map(([v, l]) => h('option', { value: v, selected: (existing?.status || 'needed') === v }, l))),
     priority: h('select', {}, PRIORITIES.map((p) => h('option', { value: p, selected: (existing?.priority || 'normal') === p }, p[0].toUpperCase() + p.slice(1)))),
     requested_by: h('input', { type: 'text', value: existing?.requested_by || state.user.display_name }),
@@ -477,6 +480,8 @@ export function openItemModal(mode, existing = null, seed = null) {
         toast(err.message, true);
       }
     } }, 'Delete') : null,
+    isOrder && existing && canMoveBetweenProjects()
+      ? h('button', { class: 'btn', title: 'Move this order to another project', onclick: () => openMoveToProject(existing.name, { orderIds: [existing.id] }) }, 'Move to project…') : null,
     h('button', { class: 'btn', onclick: closeModal }, readOnly ? 'Close' : 'Cancel'),
     pendingForMentor ? h('button', { class: 'btn danger', onclick: () => { closeModal(); rejectRequest(existing); } }, 'Reject') : null,
     pendingForMentor ? h('button', { class: 'btn ok', onclick: () => save((o) => api('POST', `/api/orders/${o.id}/approve`)) }, 'Save & approve') : null,

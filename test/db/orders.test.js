@@ -2,6 +2,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { openTestDb } from './helpers/db.js';
 import { makeOrder, makeUser } from './helpers/fixtures.js';
+import { homeProject, makeProject } from './helpers/fixtures.js';
 
 let t;
 before(async () => { t = await openTestDb(); });
@@ -33,14 +34,14 @@ test('getOrder accepts a string id and returns undefined for a missing one', () 
 test('listOrders returns newest first', () => {
   const a = makeOrder(t.data);
   const b = makeOrder(t.data);
-  assert.deepEqual(t.data.listOrders().map((o) => o.id), [b.id, a.id]);
+  assert.deepEqual(t.data.listOrders(homeProject(t.data).id).map((o) => o.id), [b.id, a.id]);
 });
 
 test('listOrdersBySupplier groups by supplier, then id', () => {
   const b1 = makeOrder(t.data, { supplier: 'b-shop' });
   const a1 = makeOrder(t.data, { supplier: 'a-shop' });
   const b2 = makeOrder(t.data, { supplier: 'b-shop' });
-  assert.deepEqual(t.data.listOrdersBySupplier().map((o) => o.id), [a1.id, b1.id, b2.id]);
+  assert.deepEqual(t.data.listOrdersBySupplier(homeProject(t.data).id).map((o) => o.id), [a1.id, b1.id, b2.id]);
 });
 
 test('moving to ordered stamps ordered_at and keeps the first stamp', () => {
@@ -76,7 +77,18 @@ test('ordersNeededFor returns only needed orders from that supplier', () => {
   const wanted = makeOrder(t.data, { supplier: 'wcp' });
   makeOrder(t.data, { supplier: 'wcp', status: 'ordered' });
   makeOrder(t.data, { supplier: 'rev' });
-  assert.deepEqual(t.data.ordersNeededFor('wcp').map((o) => o.id), [wanted.id]);
+  assert.deepEqual(t.data.ordersNeededFor('wcp', homeProject(t.data).id).map((o) => o.id), [wanted.id]);
+});
+
+test('listOrders, listOrdersBySupplier and ordersNeededFor only return that project\'s orders', () => {
+  homeProject(t.data); // made first, so it stays the home project
+  const other = makeProject(t.data, '2027 Robot');
+  const mine = makeOrder(t.data, { supplier: 'wcp' });
+  const theirs = makeOrder(t.data, { supplier: 'wcp', project_id: other.id });
+  const home = homeProject(t.data).id;
+  assert.deepEqual(t.data.listOrders(home).map((o) => o.id), [mine.id]);
+  assert.deepEqual(t.data.listOrdersBySupplier(other.id).map((o) => o.id), [theirs.id]);
+  assert.deepEqual(t.data.ordersNeededFor('wcp', other.id).map((o) => o.id), [theirs.id]);
 });
 
 test('ordersByIds returns exactly the orders asked for', () => {

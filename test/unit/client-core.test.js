@@ -3,13 +3,16 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   money, toCents, fromCents, lineTotal, plural, initials, detectCarrier, trackingLink, variantUrl,
-  inventoryFor, isLowStock, groupItems, can, canEditOrder, processList, state,
+  inventoryFor, isLowStock, groupItems, can, canEditOrder, processList, state, mechById, mechLabel, projectQuery, moveSummary,
 } from '../../public/js/core.js';
 
 // Give each test a clean slice of the shared state object, then restore it.
 let saved;
 beforeEach(() => {
-  saved = structuredClone({ user: state.user, suppliers: state.suppliers, mechanisms: state.mechanisms, inventory: state.inventory, settings: state.settings });
+  saved = structuredClone({
+    user: state.user, suppliers: state.suppliers, mechanisms: state.mechanisms, inventory: state.inventory, settings: state.settings,
+    project: state.project, projects: state.projects, allMechanisms: state.allMechanisms,
+  });
 });
 afterEach(() => {
   Object.assign(state, saved);
@@ -200,5 +203,56 @@ describe('who may do what', () => {
   it('lets a mentor edit any request', () => {
     state.user = { id: 5, role: 'mentor' };
     assert.equal(canEditOrder({ created_by: 6, status: 'arrived' }), true);
+  });
+});
+
+describe('projects', () => {
+  beforeEach(() => {
+    state.project = 2;
+    state.projects = [{ id: 1, name: '2026 Robot' }, { id: 2, name: '2027 Robot' }];
+    state.mechanisms = [{ id: 20, name: 'Intake', project_id: 2 }];
+    state.allMechanisms = [{ id: 10, name: 'Intake', project_id: 1 }, { id: 20, name: 'Intake', project_id: 2 }];
+  });
+
+  it('finds a mechanism from any project, so shared inventory keeps its tag', () => {
+    assert.equal(mechById(10).project_id, 1);
+    assert.equal(mechById(20).project_id, 2);
+  });
+
+  it('names a mechanism plainly when it belongs to the open project', () => {
+    assert.equal(mechLabel(mechById(20)), 'Intake');
+  });
+
+  it('adds the project to a mechanism from another project', () => {
+    assert.equal(mechLabel(mechById(10)), 'Intake (2026 Robot)');
+  });
+
+  it('gives nothing for no mechanism', () => {
+    assert.equal(mechLabel(undefined), '');
+  });
+
+  it('puts the open project on plain download links', () => {
+    assert.equal(projectQuery(), 'project=2');
+    state.project = null;
+    assert.equal(projectQuery(), '');
+  });
+
+  it('groups inventory by mechanism with the open project\'s mechanisms first and others labeled', () => {
+    const groups = groupItems([{ mechanism_id: 10 }, { mechanism_id: 20 }, { mechanism_id: null }], 'mechanism');
+    assert.deepEqual(groups.map((g) => g.label), ['Intake', 'Intake (2026 Robot)', 'Unassigned']);
+  });
+});
+
+describe('moving to another project', () => {
+  it('says what moved', () => {
+    assert.equal(moveSummary({ orders: 3, parts: 1, unassigned: 0 }, '2027 Robot'), 'Moved 3 orders and 1 part to 2027 Robot.');
+  });
+
+  it('says how many lost their mechanism', () => {
+    assert.match(moveSummary({ orders: 1, parts: 0, unassigned: 1 }, '2027 Robot'), /1 is now Unassigned \(2027 Robot has no mechanism with the same name\)/);
+  });
+
+  it('says when nothing needed moving', () => {
+    assert.equal(moveSummary({ orders: 0, parts: 0, unassigned: 0 }, '2027 Robot'), 'Nothing to move: already in 2027 Robot.');
   });
 });

@@ -2,6 +2,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { openTestDb } from './helpers/db.js';
 import { makeColumn, makePart } from './helpers/fixtures.js';
+import { homeProject } from './helpers/fixtures.js';
 
 let t;
 before(async () => { t = await openTestDb(); });
@@ -15,10 +16,11 @@ function board() {
 
 test('nextCardSort puts a new card at the end of its column', () => {
   const { design } = board();
-  assert.equal(t.data.nextCardSort(design.id), 1);
+  const home = homeProject(t.data);
+  assert.equal(t.data.nextCardSort(design.id, home.id), 1);
   makePart(t.data, design);
   makePart(t.data, design);
-  assert.equal(t.data.nextCardSort(design.id), 3);
+  assert.equal(t.data.nextCardSort(design.id, home.id), 3);
 });
 
 test('cardsInColumn lists the column in board order and leaves out one card', () => {
@@ -26,7 +28,7 @@ test('cardsInColumn lists the column in board order and leaves out one card', ()
   const a = makePart(t.data, design);
   const b = makePart(t.data, design);
   const c = makePart(t.data, design);
-  assert.deepEqual(t.data.cardsInColumn(design.id, b.id).map((c2) => c2.id), [a.id, c.id]);
+  assert.deepEqual(t.data.cardsInColumn(design.id, b.id, homeProject(t.data).id).map((c2) => c2.id), [a.id, c.id]);
 });
 
 test('listCustomParts sorts by sort, then id', () => {
@@ -34,7 +36,7 @@ test('listCustomParts sorts by sort, then id', () => {
   const p1 = makePart(t.data, design, { sort: 2 });
   const p2 = makePart(t.data, ready, { sort: 1 });
   const p3 = makePart(t.data, design, { sort: 2 });
-  assert.deepEqual(t.data.listCustomParts().map((p) => p.id), [p2.id, p1.id, p3.id]);
+  assert.deepEqual(t.data.listCustomParts(homeProject(t.data).id).map((p) => p.id), [p2.id, p1.id, p3.id]);
 });
 
 test('columnTimestamps: leaving the first column starts the part, without marking it done', () => {

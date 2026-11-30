@@ -1,6 +1,6 @@
 // Inventory tab: what's on the shelf, minimums, and restocking.
 import {
-  h, api, money, plural, attempt, toast, prefs, state, supplierName, supplierPill, mechById,
+  h, api, money, plural, attempt, toast, prefs, state, supplierName, supplierPill, mechById, mechLabel,
   isLowStock, openOrdersFor, openModal, closeModal, refresh, render, seg, groupItems,
   rerenderKeepingFocus, stat, STATUS_LABEL,
 } from './core.js';
@@ -69,7 +69,7 @@ function inventoryRow(i) {
     h('td', {},
       h('div', { class: 'part-name' }, i.url ? h('a', { href: i.url, target: '_blank', rel: 'noopener' }, i.name) : i.name,
         low ? [' ', h('span', { class: 'pill low-pill' }, 'Low')] : null),
-      h('div', { class: 'part-sub' }, [i.sku, mechById(i.mechanism_id)?.name, i.notes].filter(Boolean).join(' · '))),
+      h('div', { class: 'part-sub' }, [i.sku, mechLabel(mechById(i.mechanism_id)), i.notes].filter(Boolean).join(' · '))),
     h('td', { class: 'hide-sm' }, supplierPill(i.supplier)),
     h('td', { class: 'hide-sm' }, i.location || '—'),
     h('td', { class: 'num' }, h('span', { class: 'qty-ctl' },

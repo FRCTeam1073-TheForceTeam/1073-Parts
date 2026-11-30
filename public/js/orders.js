@@ -3,7 +3,8 @@ import {
   h, api, money, lineTotal, plural, toast, attempt, prefs, state, STATUS_LABEL, PRIORITIES,
   supplierByKey, supplierName, inventoryFor, stockPill, supplierPill, mechPill, isLowStock, openOrdersFor,
   openModal, closeModal, refresh, render, seg, groupItems, rerenderKeepingFocus, stat, field,
-  isMentor, canEditOrder, approvalRequired, trackingLink, detectCarrier, CARRIER_NAMES,
+  isMentor, canEditOrder, approvalRequired, trackingLink, detectCarrier, CARRIER_NAMES, projectQuery,
+  canMoveBetweenProjects, openMoveToProject,
 } from './core.js';
 import { openItemModal } from './item-modal.js';
 import { generateCart } from './carts.js';
@@ -88,7 +89,7 @@ export function renderOrders() {
     h('select', { title: 'Sort', onchange: (e) => setUi('orderSort', e.target.value) },
       [['newest', 'Newest'], ['name', 'Name'], ['priority', 'Priority'], ['total', 'Line total']].map(([v, l]) =>
         h('option', { value: v, selected: ui.orderSort === v }, `Sort: ${l}`))),
-    h('a', { class: 'btn', href: '/api/orders.csv' }, 'Export CSV'),
+    h('a', { class: 'btn', href: `/api/orders.csv?${projectQuery()}` }, 'Export CSV'),
     h('button', { class: 'btn', onclick: openImportModal }, 'Import BOM'),
     h('button', { class: 'btn primary', onclick: () => openItemModal('order') }, '+ Add part'),
   );
@@ -147,6 +148,9 @@ function orderGroup(g) {
     h('span', { class: 'meta' }, `${plural(g.items.length, 'part')} · ${money(sum)}`),
     h('div', { class: 'spacer' }),
     mentor && s?.cartMode && readyIds.length ? h('button', { class: 'btn small primary', onclick: () => generateCart(s.key, readyIds) }, `Generate ${s.name} cart (${readyIds.length})`) : null,
+    // Moves exactly the rows shown in this group (after filters), e.g. last season's leftover intake orders.
+    canMoveBetweenProjects() ? h('button', { class: 'btn small', title: 'Move these orders to another project',
+      onclick: () => openMoveToProject(`${plural(g.items.length, 'order')} in ${g.label}`, { orderIds: g.items.map((o) => o.id) }) }, 'Move to project…') : null,
   );
 
   return h('section', { class: 'group' }, head,
