@@ -5,6 +5,7 @@ import { parseCsv, guessColumns, toBomRows } from '../../public/js/import.js';
 import { bucket } from '../../public/js/budget.js';
 import { isOverdue, today, cotsColumnOf, taskCounts, sortCards, stageOf, stageTasks, stageProgress } from '../../public/js/board.js';
 import { cartable } from '../../public/js/carts.js';
+import { myTasks } from '../../public/js/tasks.js';
 import { fileSize } from '../../public/js/custom-modal.js';
 import { extOf, isViewable } from '../../public/js/viewer.js';
 
@@ -263,5 +264,53 @@ describe('3D viewer file types', () => {
   it('opens the 3D model formats and nothing else', () => {
     for (const name of ['a.step', 'a.stp', 'a.stl', 'a.3mf', 'a.obj']) assert.equal(isViewable(name), true, name);
     for (const name of ['drawing.pdf', 'code.gcode', 'a.dxf', 'noext']) assert.equal(isViewable(name), false, name);
+  });
+});
+
+describe('my tasks', () => {
+  const columns = [{ id: 10, name: 'Design' }, { id: 11, name: 'Ready' }, { id: 12, name: 'Manufacturing' }];
+  const me = 5;
+  const ids = (list) => list.map((e) => e.task.id);
+  const parts = [
+    { id: 1, sort: 1, column_id: 11, due_date: '2026-12-20', tasks: [
+      { id: 101, sort: 1, column_id: 11, assigned_to: me, done: 0 },
+      { id: 102, sort: 2, column_id: 12, assigned_to: me, done: 0 },
+      { id: 103, sort: 3, column_id: 10, assigned_to: me, done: 0 },
+      { id: 104, sort: 4, column_id: 11, assigned_to: 6, done: 0 },
+      { id: 105, sort: 5, column_id: 10, assigned_to: me, done: 1, done_at: '2026-11-02 10:00:00' },
+    ] },
+    { id: 2, sort: 2, column_id: 11, due_date: '2026-12-05', tasks: [
+      { id: 201, sort: 1, column_id: 11, assigned_to: me, done: 0 },
+      { id: 202, sort: 2, column_id: 11, assigned_to: me, done: 1, done_at: '2026-11-20 09:00:00' },
+    ] },
+    { id: 3, sort: 3, column_id: null, tasks: [{ id: 301, sort: 1, column_id: null, assigned_to: me, done: 0 }] },
+  ];
+
+  it('only lists tasks assigned to that person', () => {
+    const g = myTasks(parts, columns, me);
+    const all = [...g.now, ...g.later, ...g.behind, ...g.done].map((e) => e.task.id);
+    assert.ok(!all.includes(104));
+    assert.equal(all.length, 7);
+  });
+
+  it('puts open tasks for the stage each part is in under now, soonest due first and undated last', () => {
+    assert.deepEqual(ids(myTasks(parts, columns, me).now), [201, 101, 301]);
+  });
+
+  it('puts tasks for stages the part has not reached under coming up', () => {
+    assert.deepEqual(ids(myTasks(parts, columns, me).later), [102]);
+  });
+
+  it('keeps open tasks from stages the part has moved past, so they are not lost', () => {
+    assert.deepEqual(ids(myTasks(parts, columns, me).behind), [103]);
+  });
+
+  it('lists done tasks most recently done first', () => {
+    assert.deepEqual(ids(myTasks(parts, columns, me).done), [202, 105]);
+  });
+
+  it('has nothing for someone with no tasks', () => {
+    const g = myTasks(parts, columns, 99);
+    assert.deepEqual([g.now, g.later, g.behind, g.done].map((x) => x.length), [0, 0, 0, 0]);
   });
 });

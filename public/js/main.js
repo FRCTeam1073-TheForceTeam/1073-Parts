@@ -6,12 +6,14 @@ import {
 import { renderOrders } from './orders.js';
 import { renderInventory } from './inventory.js';
 import { renderBoard } from './board.js';
+import { renderMyTasks } from './tasks.js';
 import { renderCarts } from './carts.js';
 import { renderBudget } from './budget.js';
 import { renderSettings } from './settings.js';
 
 registerView('orders', renderOrders);
 registerView('board', renderBoard);
+registerView('tasks', renderMyTasks);
 registerView('inventory', renderInventory);
 registerView('carts', renderCarts);
 registerView('budget', renderBudget);

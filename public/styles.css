@@ -673,6 +673,27 @@ td.actions .btn.small.danger:hover, tbody tr:hover td.actions .btn.small.danger 
 /* No photo: a soft tile instead of a white square. */
 .thumb-ph { background: var(--panel-2) !important; border-color: transparent !important; }
 
+/* ---------- my tasks ---------- */
+.tabs .badge.quiet { background: var(--panel-2); color: var(--muted); font-weight: 500; }
+.mytasks { max-width: 920px; }
+.mytasks-section { margin-bottom: 28px; }
+.mytasks-head { display: flex; align-items: baseline; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.mytasks-head h3 { margin: 0; font-size: 14px; font-weight: 500; }
+.mytasks-head .meta { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.mytasks-head .note { margin-left: auto; }
+.mytasks-list { list-style: none; margin: 0; padding: 0; }
+.mytask { display: flex; align-items: flex-start; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--border); }
+.mytask input[type=checkbox] { width: 16px; height: 16px; margin-top: 2px; flex: none; cursor: pointer; }
+.mytask-main { flex: 1; min-width: 0; }
+.mytask-text { line-height: 1.4; }
+.mytask.done .mytask-text { color: var(--muted); text-decoration: line-through; }
+.mytask-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.mytask-meta > span:not(.dot) + span::before { content: '·'; margin-right: 10px; color: var(--faint); }
+.mytask-part { font-size: 12px; }
+.mytask-due { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 2px; }
+.mytask-due.overdue { color: var(--danger); }
+@media (max-width: 560px) { .mytasks-head .note { display: none; } }
+
 /* ---------- screen size ----------
    The layout is designed at laptop size (about 1366-1440px wide). On "Auto" the app is scaled up gently on
    bigger screens, mostly using the extra width to show more. Settings -> Appearance -> Size can pin it to

@@ -389,6 +389,12 @@ export function render() {
       b.querySelector('.badge')?.remove();
       if (isMentor() && pending) b.append(h('span', { class: 'badge', title: 'Awaiting approval' }, pending));
     }
+    // My tasks: how many open board tasks are assigned to you in this project.
+    if (b.dataset.view === 'tasks') {
+      b.querySelector('.badge')?.remove();
+      const mine = state.customParts.reduce((n, p) => n + (p.tasks || []).filter((t) => t.assigned_to === state.user?.id && !t.done).length, 0);
+      if (mine) b.append(h('span', { class: 'badge quiet', title: 'Open tasks assigned to you' }, mine));
+    }
   });
   const root = document.getElementById('view');
   root.replaceChildren((views[state.view] || views.orders)());
