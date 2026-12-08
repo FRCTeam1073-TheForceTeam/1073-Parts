@@ -10,7 +10,9 @@
 // McMaster-Carr can't be searched; parts are entered by hand and the cart is filled by pasting.
 
 export const SUPPLIERS = [
-  { key: 'wcp', name: 'WCP', domain: 'wcproducts.com', platform: 'shopify', color: '#f59e0b', skuPattern: /^WCP-\d+/i },
+  // WCP lists many parts (gears by tooth count, spacers by length...) as checkboxes on one page through the
+  // Itoris "Dynamic Product Options" app, not as Shopify variants. optionsShop is the shop id that app uses.
+  { key: 'wcp', name: 'WCP', domain: 'wcproducts.com', platform: 'shopify', color: '#f59e0b', skuPattern: /^WCP-\d+/i, optionsShop: 'wcp-robotics.myshopify.com' },
   { key: 'rev', name: 'REV Robotics', domain: 'www.revrobotics.com', platform: 'bigcommerce', color: '#ef4444', skuPattern: /^REV-\d/i },
   { key: 'andymark', name: 'AndyMark', domain: 'www.andymark.com', platform: 'shopify', color: '#3b82f6', skuPattern: /^am-\d+/i },
   { key: 'ttb', name: 'The Thrifty Bot', domain: 'www.thethriftybot.com', platform: 'shopify', color: '#10b981', skuPattern: /^TTB-\d+/i },
@@ -184,6 +186,45 @@ async function shopifyCatalogSearch(s, query, limit) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Itoris "Dynamic Product Options" (WCP). The product page loads its options as HTML from the app's server:
+// sections ("Aluminum 1/2" Hex Bore Gears"), each with checkboxes or a list, and every choice carries its own
+// SKU and price. At WCP each choice is also a real product whose handle is the SKU (WCP-0680 -> /products/wcp-0680).
+
+// Parse the app's option HTML into [{ group, choices: [{ label, sku, priceCents }] }], keeping only choices with a
+// SKU. The group whose name matches the product title comes first (the 1/2" page lists the 3/8" gears too).
+export function parseItorisOptions(html, productTitle = '') {
+  const groups = [];
+  for (const chunk of String(html || '').split('id="dynamic_option_id_').slice(1)) {
+    const group = decode((chunk.match(/<label\s*>([^<]*)<\/label>/) || [])[1] || '');
+    const choices = [];
+    // Checkboxes and radio buttons: <input ... id="options_1001_2" price="10.99" product-sku="WCP-0680"> + <label for=...>
+    for (const m of chunk.matchAll(/<input\b[^>]*>/g)) {
+      const tag = m[0];
+      const sku = (tag.match(/product-sku="([^"]*)"/) || [])[1];
+      const id = (tag.match(/\bid="([^"]*)"/) || [])[1];
+      if (!sku || !id) continue;
+      const label = chunk.match(new RegExp(`<label[^>]*for="${id}"[^>]*>\\s*<span>([\\s\\S]*?)<\\/span>`));
+      choices.push({ label: stripTags(label ? label[1] : sku), sku: decode(sku), priceCents: toCents((tag.match(/\bprice="([^"]*)"/) || [])[1]) });
+    }
+    // Drop-down lists: <option ... price="..." product-sku="...">Label</option>
+    for (const m of chunk.matchAll(/<option\b([^>]*)>([^<]*)<\/option>/g)) {
+      const sku = (m[1].match(/product-sku="([^"]*)"/) || [])[1];
+      if (!sku) continue;
+      choices.push({ label: stripTags(m[2]).replace(/\s*\+\$[\d.,]+$/, ''), sku: decode(sku), priceCents: toCents((m[1].match(/\bprice="([^"]*)"/) || [])[1]) });
+    }
+    if (choices.length) groups.push({ group: group || 'Options', choices });
+  }
+  const title = productTitle.trim().toLowerCase();
+  return groups.sort((a, b) => (b.group.trim().toLowerCase() === title) - (a.group.trim().toLowerCase() === title));
+}
+
+async function itorisOptions(s, productId, variantId, title) {
+  const url = `https://node1.itoris.com/dpo/storefront/include.js?controller=GetOptionConfig&shop=${encodeURIComponent(s.optionsShop)}` +
+    `&product_id=${encodeURIComponent(productId)}&variant_id=${encodeURIComponent(variantId || '')}`;
+  return parseItorisOptions(await fetchText(url, { cacheMs: 60 * 60 * 1000 }), title);
+}
+
 async function shopifyProduct(s, handle) {
   const p = await fetchJson(`https://${s.domain}/products/${encodeURIComponent(handle)}.js`);
   const title = decode(p.title);
@@ -199,6 +240,15 @@ async function shopifyProduct(s, handle) {
       image: absUrl(s.domain, v.featured_image?.src) || absUrl(s.domain, p.featured_image),
     };
   });
+  // Extra options from the store's options app, if it has one. A failure there just means no extra options.
+  let choices = [];
+  if (s.optionsShop) {
+    try {
+      choices = await itorisOptions(s, p.id, p.variants[0]?.id, title);
+    } catch {
+      choices = [];
+    }
+  }
   return {
     supplier: s.key,
     handle: p.handle,
@@ -208,6 +258,7 @@ async function shopifyProduct(s, handle) {
     url: `https://${s.domain}/products/${p.handle}`,
     image: absUrl(s.domain, p.featured_image),
     variants,
+    ...(choices.length ? { choices } : {}),
   };
 }
 

@@ -7,6 +7,20 @@ import {
 } from './core.js';
 import { rejectRequest } from './orders.js';
 
+// Some stores (WCP) list sizes as options on one page, each its own product with its own SKU (product.choices,
+// grouped). The choice a search was looking for: "42t" or "42 tooth" finds the choice whose name starts with that
+// tooth count, in the first group (the product's own bore) before the others. Returns the choice or undefined.
+export function choiceForQuery(groups, query) {
+  const m = String(query || '').match(/\b(\d+)\s*(?:t\b|tooth|teeth)/i);
+  if (!m) return undefined;
+  const re = new RegExp(`^${m[1]}t\\b`, 'i');
+  for (const g of groups || []) {
+    const hit = g.choices.find((c) => re.test(c.label));
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 // `seed` pre-fills a new item (e.g. "Order more" from inventory).
 export function openItemModal(mode, existing = null, seed = null) {
   const isOrder = mode === 'order';
@@ -141,8 +155,53 @@ export function openItemModal(mode, existing = null, seed = null) {
     }
   }
 
+  // Options listed on the store page (WCP gears by tooth count...). Each choice is its own product at the store, so
+  // picking one loads that product: name, SKU, price, link, photo and the id the cart needs all come from it.
+  let choiceToken = 0;
+  function showChoices(p, preselect) {
+    const token = ++choiceToken;
+    const total = p.choices.reduce((n, g) => n + g.choices.length, 0);
+    const keyOf = (gi, ci) => `${gi}:${ci}`;
+    const sel = h('select', { 'aria-label': 'Size or tooth count' },
+      h('option', { value: '' }, 'Pick one…'),
+      p.choices.map((g, gi) => h('optgroup', { label: g.group },
+        g.choices.map((c, ci) => h('option', { value: keyOf(gi, ci) }, `${c.label}${c.priceCents != null ? ` · ${money(c.priceCents)}` : ''}`)))));
+    const note = h('div', { class: 'note' }, 'This part comes in several sizes. Pick the one you need.');
+    async function pick(choice) {
+      if (!choice) return;
+      sel.disabled = true;
+      try {
+        // At WCP a choice's product handle is its SKU in lower case.
+        const next = await api('GET', `/api/product?supplier=${encodeURIComponent(p.supplier)}&handle=${encodeURIComponent(choice.sku.toLowerCase())}`);
+        if (token !== choiceToken) return;
+        product = next;
+        applyVariant(next.variants[0]);
+        note.textContent = `${choice.sku}`;
+      } catch {
+        // No product page for it: keep what the options list says; the cart will list it to add by hand.
+        if (token !== choiceToken) return;
+        applyVariant({ id: null, title: null, name: choice.label, sku: choice.sku, priceCents: choice.priceCents, image: p.image });
+        note.textContent = `${choice.sku} · add this one to the cart by hand`;
+      }
+      sel.disabled = false;
+    }
+    sel.addEventListener('change', () => {
+      const [gi, ci] = sel.value.split(':').map(Number);
+      pick(p.choices[gi]?.choices[ci]);
+    });
+    fill(variantField, h('span', {}, `Size / tooth count (${total})`), sel, note);
+    variantField.hidden = false;
+    if (preselect) {
+      p.choices.forEach((g, gi) => g.choices.forEach((c, ci) => { if (c === preselect) sel.value = keyOf(gi, ci); }));
+      pick(preselect);
+    }
+  }
+
   function showVariants(p, selectedId) {
-    if (p.variants.length > 1) {
+    choiceToken++; // a different product is showing now; ignore any option that was still loading
+    if (p.choices?.length) {
+      showChoices(p, choiceForQuery(p.choices, q.value));
+    } else if (p.variants.length > 1) {
       const sel = h('select', { onchange: (e) => applyVariant(p.variants.find((v) => String(v.id) === e.target.value)) },
         p.variants.map((v) => h('option', { value: v.id, selected: String(v.id) === String(selectedId) },
           `${v.title}${v.sku ? ` · ${v.sku}` : ''} · ${money(v.priceCents)}${v.available === false ? ' · sold out' : ''}`)));
@@ -188,6 +247,13 @@ export function openItemModal(mode, existing = null, seed = null) {
 
   function loadProduct(p, selectedId) {
     product = p;
+    if (p.choices?.length) {
+      // The page itself isn't something you can order (WCP shows a placeholder price): keep its name, link and
+      // photo, leave price and SKU empty until a size is picked.
+      applyVariant({ ...p.variants[0], priceCents: null, sku: null });
+      showVariants(p, selectedId);
+      return;
+    }
     showVariants(p, selectedId);
     applyVariant(p.variants.find((v) => String(v.id) === String(selectedId)) || p.variants[0]);
   }
