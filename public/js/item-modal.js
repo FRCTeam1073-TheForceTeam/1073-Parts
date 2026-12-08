@@ -21,7 +21,20 @@ export function choiceForQuery(groups, query) {
   return undefined;
 }
 
+// The "Select all" / "Deselect all" supplier buttons: the suppliers each one leaves picked, and whether it
+// would change anything (it is dimmed when it wouldn't).
+export function bulkSupplierChoice(searchable, on) {
+  return on ? new Set(searchable.map((s) => s.key)) : new Set();
+}
+export function bulkSupplierButtons(chosen, searchable) {
+  return {
+    selectAll: searchable.some((s) => !chosen.has(s.key)),
+    deselectAll: chosen.size > 0,
+  };
+}
+
 // `seed` pre-fills a new item (e.g. "Order more" from inventory).
+
 export function openItemModal(mode, existing = null, seed = null) {
   const isOrder = mode === 'order';
   const mentor = isMentor();
@@ -266,11 +279,32 @@ export function openItemModal(mode, existing = null, seed = null) {
       chosenSuppliers.has(s.key) ? chosenSuppliers.delete(s.key) : chosenSuppliers.add(s.key);
       chip.classList.toggle('on');
       prefs.set('searchSuppliers', [...chosenSuppliers]);
+      syncAllChip();
       if (q.value.trim()) runSearch();
       else showFavorites();
     } }, s.name);
     return chip;
   }));
+  // Select all / Deselect all, after the supplier chips. Each is dimmed when it wouldn't change anything.
+  const supplierChips = [...chips.children];
+  const setAll = (on) => {
+    chosenSuppliers.clear();
+    bulkSupplierChoice(searchable, on).forEach((k) => chosenSuppliers.add(k));
+    supplierChips.forEach((c, i) => c.classList.toggle('on', chosenSuppliers.has(searchable[i].key)));
+    syncAllChip();
+    prefs.set('searchSuppliers', [...chosenSuppliers]);
+    if (q.value.trim() && chosenSuppliers.size) runSearch();
+    else showFavorites();
+  };
+  const selectAllBtn = h('button', { type: 'button', class: 'chip chip-all', onclick: () => setAll(true) }, 'Select all');
+  const deselectAllBtn = h('button', { type: 'button', class: 'chip chip-all', onclick: () => setAll(false) }, 'Deselect all');
+  function syncAllChip() {
+    const can = bulkSupplierButtons(chosenSuppliers, searchable);
+    selectAllBtn.disabled = !can.selectAll;
+    deselectAllBtn.disabled = !can.deselectAll;
+  }
+  syncAllChip();
+  chips.append(selectAllBtn, deselectAllBtn);
 
   // The parts this team orders most from the selected suppliers, from order history.
   function favorites() {

@@ -238,6 +238,9 @@ select.status.arrived { color: var(--arrived); border-color: color-mix(in srgb, 
 .chip { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; transition: color .15s, border-color .15s; }
 .chip:hover { color: var(--text); border-color: var(--border-strong); }
 .chip.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.chip.chip-all { border-style: dashed; border-color: var(--border-strong); color: var(--text); background: none; font: inherit; font-size: 12px; line-height: inherit; }
+.chip.chip-all:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chip.chip-all:disabled { opacity: .4; cursor: default; color: var(--muted); border-color: var(--border); }
 .results { border: 1px solid var(--border); border-radius: 10px; max-height: 420px; overflow: auto; }
 .result { display: flex; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--border); cursor: pointer; align-items: center; }
 .result:last-child { border-bottom: 0; }
