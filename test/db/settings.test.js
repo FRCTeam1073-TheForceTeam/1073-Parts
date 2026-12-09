@@ -46,3 +46,12 @@ test('getSetting and setSetting work on any key', () => {
   t.data.setSetting('onshape_access_key', 'def');
   assert.equal(t.data.getSetting('onshape_access_key'), 'def');
 });
+
+test('the software stage names and main branch are stored, starting blank and "main"', () => {
+  assert.equal(t.data.getSettings().software_stages, '');
+  assert.equal(t.data.getSettings().software_main_branch, 'main');
+  t.data.saveSettings({ software_stages: '{"done":{"name":"Shipped","color":"#22c55e"}}', software_main_branch: 'develop' });
+  const s = t.data.getSettings();
+  assert.equal(s.software_stages, '{"done":{"name":"Shipped","color":"#22c55e"}}');
+  assert.equal(s.software_main_branch, 'develop');
+});

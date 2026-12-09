@@ -27,9 +27,3 @@ export const makePart = (data, column, overrides = {}) => {
     name: uniq('part'), quantity: 1, column_id: column.id, sort: data.nextCardSort(column.id, projectId), project_id: projectId, ...overrides,
   });
 };
-
-export const makeSoftwareStage = (data, name = uniq('stage')) => data.createSoftwareStage({ name, sort: data.nextSoftwareStageSort() });
-
-// A software task in a software project (made if not given), at the end of its stage (null = Backlog).
-export const makeSoftwareTask = (data, project, overrides = {}) =>
-  data.insertSoftwareTask({ title: uniq('task'), project_id: project.id, ...overrides });

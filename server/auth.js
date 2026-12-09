@@ -4,7 +4,7 @@ import * as data from './data.js';
 import { createLoginThrottle } from './auth-core.js';
 
 export {
-  ROLES, hashPassword, verifyPassword, validatePassword, publicUser,
+  ROLES, hashPassword, verifyPassword, validatePassword, publicUser, subgroupValue,
   isAtLeast, requireRole, requireUser,
 } from './auth-core.js';
 

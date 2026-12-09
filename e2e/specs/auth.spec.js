@@ -46,7 +46,8 @@ test('a member can change their password and then sign in with the new one', asy
   await anonPage.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(anonPage.getByText('Password changed')).toBeVisible();
 
-  await anonPage.getByRole('button', { name: 'Sign out' }).click();
+  await anonPage.getByRole('button', { name: /^Account menu/ }).click();
+  await anonPage.getByRole('menuitem', { name: 'Sign out' }).click();
   await signIn(anonPage, member.username, newPassword);
   await expect(anonPage.getByRole('banner').getByText(member.display_name)).toBeVisible();
 });

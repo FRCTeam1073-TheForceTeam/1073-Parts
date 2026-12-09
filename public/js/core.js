@@ -30,7 +30,17 @@ export function setUnauthorizedHandler(fn) {
 
 // Every request says which project it's for (the one picked in the header), so orders, custom parts and
 // mechanisms come from, and are added to, that project.
+// Hooks that undo.js plugs into, so this module needn't import it: `change` sees every request that changes data
+// (and records how to undo it), `loaded` runs after the data reloads, `projectChanging` before switching projects.
+export const hooks = { change: null, loaded: null, projectChanging: null };
+
 export async function api(method, url, body) {
+  if (method !== 'GET' && hooks.change) return hooks.change(method, url, body);
+  return send(method, url, body);
+}
+
+// The request itself, without undo recording. undo.js uses it to replay and reverse changes.
+export async function send(method, url, body) {
   const headers = body ? { 'Content-Type': 'application/json' } : {};
   if (state.project) headers['X-Project'] = String(state.project);
   const res = await fetch(url, {
@@ -54,13 +64,35 @@ export const lineTotal = (o) => (o.unit_price_cents || 0) * (o.quantity || 0);
 export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 let toastTimer;
+let toastOffer = null;
+
+// Puts a button (Undo, Redo) on the next toast, if one shows within a moment. Errors never get one.
+export function offerToastAction(label, onClick, hint = '') {
+  toastOffer = { label, onClick, hint, at: Date.now() };
+}
+
 export function toast(msg, isError = false) {
   const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.className = 'toast' + (isError ? ' error' : '');
+  const offer = !isError && toastOffer && Date.now() - toastOffer.at < 2000 ? toastOffer : null;
+  toastOffer = null;
+  el.replaceChildren(h('span', {}, msg));
+  if (offer) {
+    el.append(h('button', { type: 'button', class: 'toast-action', onclick: () => {
+      clearTimeout(toastTimer);
+      el.hidden = true;
+      offer.onClick();
+    } }, offer.label, offer.hint ? h('kbd', {}, offer.hint) : null));
+  }
+  // Reset the class and force a reflow so the slide-in plays again even if a toast is already showing.
+  el.className = 'toast';
   el.hidden = false;
+  void el.offsetWidth;
+  el.className = 'toast entering' + (isError ? ' error' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), isError ? 5000 : 2500);
+  toastTimer = setTimeout(() => {
+    el.classList.add('leaving');
+    toastTimer = setTimeout(() => (el.hidden = true), 160);
+  }, isError || offer ? 5000 : 2500);
 }
 
 // Runs an async action and shows its error as a toast instead of failing silently.
@@ -110,17 +142,22 @@ export const state = {
   users: [],
   vendors: [],
   customParts: [],
-  softwareTasks: [],
-  softwareRequests: [],
-  requestStatuses: {},
-  bugSeverities: [],
-  softwareStages: [],
-  workTypes: [],
-  github: null,
   columns: [],
   team: [],
+  softwareTasks: [], // the current project's software board
+  featureRequests: [],
+  software: { stages: [], workTypes: [], prStates: [], requestStatuses: [] }, // fixed lists from the server
   selected: new Set(),
   ui: {
+    // Which side of the project is open: mechanical (parts, orders, budget) or software (tasks, bugs, requests).
+    workspace: prefs.get('workspace', 'mechanical') === 'software' ? 'software' : 'mechanical',
+    swView: prefs.get('swView', 'board'), // board | list
+    swSubsystem: '',
+    swPerson: '',
+    swType: '',
+    swSort: prefs.get('swSort', 'board'), // board | number | updated
+    swQuery: '',
+    swBacklogOpen: prefs.get('swBacklogOpen', false),
     orderGroup: prefs.get('orderGroup', 'mechanism'),
     // Older saved tabs (open/needed/all) map to Approved.
     orderStatus: ['pending', 'approved', 'ordered', 'arrived', 'mine'].includes(prefs.get('orderStatus')) ? prefs.get('orderStatus') : 'approved',
@@ -167,6 +204,7 @@ export const projectQuery = () => (state.project ? `project=${state.project}` : 
 
 // Switch the whole app to another project and reload its orders, board and budget.
 export async function setProject(id) {
+  await hooks.projectChanging?.();
   state.project = Number(id);
   prefs.set('project', state.project);
   state.selected.clear();
@@ -174,6 +212,42 @@ export async function setProject(id) {
   state.ui.orderMechanism = '';
   await refresh();
 }
+// The tabs each side of a project has. Tabs not listed for a side are hidden there.
+export const WORKSPACE_VIEWS = {
+  mechanical: ['board', 'tasks', 'orders', 'inventory', 'carts', 'budget', 'settings'],
+  software: ['board', 'tasks', 'bugs', 'requests', 'settings'],
+};
+// The name next to the logo in the top bar: the side you're on. Clicking it opens the menu that switches sides.
+export const brandName = () => (state.ui.workspace === 'software' ? 'Software' : 'Mechanical');
+
+// Switch between the mechanical and software sides. A tab the other side doesn't have falls back to Board.
+// The side to open on: your subgroup if you've picked one in Settings → Account, otherwise the side you used last.
+export function startingWorkspace(user, lastUsed) {
+  const sides = Object.keys(WORKSPACE_VIEWS);
+  if (sides.includes(user?.subgroup)) return user.subgroup;
+  return sides.includes(lastUsed) ? lastUsed : 'mechanical';
+}
+
+// Called when the app opens (or you sign in): go to your subgroup's side, keeping the last page if that side has it.
+export function openOnSubgroup(user) {
+  state.ui.workspace = startingWorkspace(user, state.ui.workspace);
+  prefs.set('workspace', state.ui.workspace);
+  if (!WORKSPACE_VIEWS[state.ui.workspace].includes(state.view)) {
+    state.view = 'board';
+    prefs.set('view', 'board');
+  }
+}
+
+export function setWorkspace(ws) {
+  state.ui.workspace = ws === 'software' ? 'software' : 'mechanical';
+  prefs.set('workspace', state.ui.workspace);
+  if (!WORKSPACE_VIEWS[state.ui.workspace].includes(state.view)) {
+    state.view = 'board';
+    prefs.set('view', 'board');
+  }
+  render();
+}
+export const subsystemList = () => (state.settings.software_subsystems || '').split('\n').map((s) => s.trim()).filter(Boolean);
 export const approvalRequired = () => state.settings.require_approval === '1';
 export const personName = (id) => state.team.find((u) => u.id === id)?.display_name || null;
 export const processList = () => (state.settings.processes || '').split('\n').map((p) => p.trim()).filter(Boolean);
@@ -260,10 +334,13 @@ export function registerView(name, fn) {
 }
 
 export async function loadAll() {
-  const [meta, orders, inventory, customParts, softwareTasks, softwareRequests] = await Promise.all([
+  const [meta, orders, inventory, customParts, softwareTasks, featureRequests] = await Promise.all([
     api('GET', '/api/meta'), api('GET', '/api/orders'), api('GET', '/api/inventory'), api('GET', '/api/custom-parts'),
-    api('GET', '/api/software-tasks'), api('GET', '/api/software-requests'),
+    api('GET', '/api/software-tasks'), api('GET', '/api/feature-requests'),
   ]);
+  state.softwareTasks = softwareTasks;
+  state.featureRequests = featureRequests;
+  state.software = meta.software || state.software;
   state.user = meta.user;
   state.vendors = meta.vendors || [];
   state.suppliers = meta.suppliers.concat(state.vendors.map((v) => ({
@@ -281,16 +358,10 @@ export async function loadAll() {
   state.inventory = inventory;
   state.customParts = customParts;
   state.columns = meta.columns;
-  state.softwareTasks = softwareTasks;
-  state.softwareRequests = softwareRequests;
-  state.requestStatuses = meta.requestStatuses || {};
-  state.bugSeverities = meta.bugSeverities || [];
-  state.softwareStages = meta.softwareStages || [];
-  state.workTypes = meta.workTypes || [];
-  state.githubConnected = !!meta.githubConnected;
   state.team = meta.team;
   state.onshapeConnected = meta.onshapeConnected;
   state.users = isMentor() ? await api('GET', '/api/users') : [];
+  hooks.loaded?.();
 }
 
 export async function refresh() {
@@ -319,8 +390,7 @@ function renderProjectSwitcher() {
 
   const item = (p) => h('li', { role: 'option', class: 'project-opt', tabindex: -1, 'data-id': p.id, 'aria-selected': String(p.id === state.project) },
     h('span', { class: 'project-check', 'aria-hidden': 'true' }, p.id === state.project ? '✓' : ''),
-    h('span', { class: 'project-opt-name' }, p.name),
-    projectType(p) === 'software' ? h('span', { class: 'project-type-tag' }, 'Software') : null);
+    h('span', { class: 'project-opt-name' }, p.name));
   const manage = h('button', { type: 'button', class: 'project-manage', tabindex: -1 }, 'Manage projects…');
   const menu = h('div', { class: 'project-menu' },
     h('ul', { role: 'listbox', 'aria-label': 'Projects' },
@@ -343,6 +413,7 @@ function renderProjectSwitcher() {
     if (focusButton) button.focus();
   }
   function openMenu() {
+    closeSideMenu?.();
     box.classList.add('open');
     button.setAttribute('aria-expanded', 'true');
     document.addEventListener('mousedown', onOutside);
@@ -396,15 +467,203 @@ function renderProjectSwitcher() {
   if (hadFocus) button.focus({ preventScroll: true });
 }
 
+// The counts on the software side's Bugs and Feature Requests tabs: bugs not yet done, and requests still
+// waiting on a decision (new or under review).
+export const openBugCount = (tasks) => tasks.filter((t) => t.work_type === 'bug' && t.stage !== 'done').length;
+export const waitingRequestCount = (requests) => requests.filter((r) => r.status === 'new' || r.status === 'review').length;
+
+// Phones show the tabs in a bar along the bottom with room for `slots` buttons. When a side has more tabs than
+// that, the first ones stay in the bar and the rest go in a More menu (taking the last slot). `moreActive` says
+// whether the open tab is one of those, so the More button can show as selected.
+export function phoneTabs(views, active, slots = 5) {
+  if (views.length <= slots) return { bar: views, more: [], moreActive: false };
+  const more = views.slice(slots - 1);
+  return { bar: views.slice(0, slots - 1), more, moreActive: more.includes(active) };
+}
+
+// The two sides of a project. The side switches the whole app, so it's chosen from the brand at the top left.
+export const WORKSPACES = [['mechanical', 'Mechanical'], ['software', 'Software']];
+const SIDE_DESCRIPTIONS = { mechanical: 'Parts, orders, inventory and budget', software: 'Tasks, bugs and feature requests' };
+
+// What the side menu lists: each side, what's on it, and whether it's the one you're on.
+export function sideOptions(current) {
+  return WORKSPACES.map(([key, name]) => ({ key, name, desc: SIDE_DESCRIPTIONS[key], checked: key === current }));
+}
+
+// The brand ("1073 Software") is a button that opens the side menu. It's built once and then updated, so the name
+// can fade from one side to the other. Keyboard: arrows move, Enter picks, Escape closes; clicking elsewhere closes it.
+let closeSideMenu = null;
+function renderSideMenu() {
+  const box = document.getElementById('brand-box');
+  if (!box) return;
+  let button = box.querySelector('.brand-btn');
+  if (!button) {
+    const name = box.querySelector('.brand-name') || h('span', { class: 'brand-name' }, brandName());
+    button = h('button', { type: 'button', class: 'brand-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+      // The space keeps "1073" and the side apart when it's read out ("1073 Software", not "1073Software").
+      box.querySelector('.logo') || h('span', { class: 'logo' }, '1073'), ' ', name, h('span', { class: 'brand-chev', 'aria-hidden': 'true' }));
+    const menu = h('div', { class: 'project-menu side-menu', role: 'menu', 'aria-label': 'Switch side' });
+    box.replaceChildren(button, menu);
+    wireSideMenu(box, button, menu);
+  }
+  // The spoken name starts with the words on the button ("1073 Software"), so voice control can find it by them.
+  button.setAttribute('aria-label', `1073 ${brandName()}: switch side`);
+  const menu = box.querySelector('.side-menu');
+  menu.replaceChildren(
+    h('div', { class: 'project-group', role: 'presentation' }, 'Side'),
+    ...sideOptions(state.ui.workspace).map((o) => h('div', { role: 'menuitemradio', class: 'side-opt', tabindex: -1, 'data-side': o.key, 'aria-checked': String(o.checked) },
+      h('span', { class: 'project-check', 'aria-hidden': 'true' }, o.checked ? '✓' : ''),
+      h('span', { class: 'side-opt-text' }, h('span', { class: 'side-opt-name' }, o.name), h('span', { class: 'side-opt-desc' }, o.desc)))),
+    h('button', { type: 'button', class: 'project-manage side-subgroup', tabindex: -1 }, 'Set the side that opens first…'));
+}
+
+function wireSideMenu(box, button, menu) {
+  const items = () => [...menu.querySelectorAll('.side-opt, .side-subgroup')];
+  const isOpen = () => box.classList.contains('open');
+  const onOutside = (e) => { if (!box.contains(e.target)) close(); };
+  function close(focusButton = false) {
+    if (!isOpen()) return;
+    box.classList.remove('open');
+    button.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('mousedown', onOutside);
+    closeSideMenu = null;
+    if (focusButton) button.focus();
+  }
+  function openMenu() {
+    closeProjectMenu?.();
+    box.classList.add('open');
+    button.setAttribute('aria-expanded', 'true');
+    document.addEventListener('mousedown', onOutside);
+    closeSideMenu = close;
+    (menu.querySelector('[aria-checked="true"]') || items()[0])?.focus({ preventScroll: true });
+  }
+  button.addEventListener('click', () => {
+    if (document.querySelector('.topbar.signed-out')) return;
+    return isOpen() ? close() : openMenu();
+  });
+  button.addEventListener('keydown', (e) => {
+    if (['ArrowDown', 'ArrowUp'].includes(e.key) && !isOpen()) {
+      e.preventDefault();
+      openMenu();
+    }
+  });
+  menu.addEventListener('click', (e) => {
+    const opt = e.target.closest('.side-opt');
+    if (opt) {
+      close(true);
+      if (opt.dataset.side !== state.ui.workspace) setWorkspace(opt.dataset.side);
+      return;
+    }
+    if (e.target.closest('.side-subgroup')) {
+      close();
+      prefs.set('settingsSection', 'account');
+      state.view = 'settings';
+      prefs.set('view', 'settings');
+      render();
+    }
+  });
+  menu.addEventListener('keydown', (e) => {
+    const list = items();
+    const at = list.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      list[(at + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length].focus();
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      document.activeElement.click();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      close(true);
+    } else if (e.key === 'Tab') {
+      close();
+    }
+  });
+}
+
+// How the tab bar should move when switching sides: tabs on both sides glide from where they were (dx, in px),
+// and tabs that weren't there fade in, one after another (index). `before` and `after` map a tab's view to its left
+// edge, in tab order.
+export function tabMotion(before, after) {
+  const out = [];
+  let entering = 0;
+  for (const [view, left] of after) {
+    if (before.has(view)) {
+      const dx = before.get(view) - left;
+      if (Math.abs(dx) >= 1) out.push({ view, kind: 'move', dx });
+    } else {
+      out.push({ view, kind: 'enter', index: entering++ });
+    }
+  }
+  return out;
+}
+
+// What moves in the top bar when the side changes: the project picker (the side's name before it changes width)
+// and every visible tab. Keyed so tabMotion() can match them up before and after.
+const topbarParts = (buttons) => [
+  ...['project-box'].map((id) => [`#${id}`, document.getElementById(id)]),
+  ...buttons.filter((b) => !b.hidden).map((b) => [b.dataset.view, b]),
+].filter(([, el]) => el);
+const lefts = (parts) => new Map(parts.map(([k, el]) => [k, el.getBoundingClientRect().left]));
+const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+let lastWorkspace = null;
+
+// Plays tabMotion() on the top bar, so swapping sides doesn't make anything jump.
+function animateTopbar(buttons, before) {
+  if (!before || reducedMotion()) return;
+  const parts = topbarParts(buttons);
+  const byKey = new Map(parts);
+  for (const m of tabMotion(before, lefts(parts))) {
+    const el = byKey.get(m.view);
+    if (m.kind === 'move') {
+      el.animate([{ transform: `translateX(${m.dx}px)` }, { transform: 'none' }], { duration: 320, easing: 'cubic-bezier(.16,1,.3,1)' });
+    } else {
+      el.animate([{ opacity: 0, transform: 'translateX(-6px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 260, delay: 40 + m.index * 35, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'backwards' });
+    }
+  }
+}
+
 export function render() {
+  // Measure the top bar before anything in it changes, so switching sides can glide it into place.
+  const tabButtons = [...document.querySelectorAll('#tabs > button[data-view]')];
+  const switched = lastWorkspace !== null && lastWorkspace !== state.ui.workspace;
+  const topbarBefore = switched ? lefts(topbarParts(tabButtons)) : null;
+  lastWorkspace = state.ui.workspace;
   renderProjectSwitcher();
-  const project = currentProject();
-  state.view = viewFor(project, state.view); // e.g. Orders isn't a tab in a software project
-  const tabs = tabsFor(project);
+  renderSideMenu();
+  const software = state.ui.workspace === 'software';
+  if (!WORKSPACE_VIEWS[state.ui.workspace].includes(state.view)) state.view = 'board';
+  const topbar = document.querySelector('.topbar');
+  const brand = topbar?.querySelector('.brand');
+  const brandEl = brand?.querySelector('.brand-name');
+  if (brandEl && !topbar.classList.contains('signed-out') && brandEl.textContent !== brandName()) {
+    brandEl.textContent = brandName();
+    // Mechanical ↔ Software: fade the new name in rather than swapping it.
+    if (switched && !reducedMotion()) {
+      brandEl.animate([{ opacity: 0, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'cubic-bezier(.16,1,.3,1)' });
+    }
+  }
   const pending = state.orders.filter((o) => o.approval === 'pending').length;
-  document.querySelectorAll('#tabs button').forEach((b) => {
-    b.hidden = !tabs.includes(b.dataset.view);
+  tabButtons.forEach((b) => {
+    b.hidden = !WORKSPACE_VIEWS[state.ui.workspace].includes(b.dataset.view);
     b.classList.toggle('active', b.dataset.view === state.view);
+    if (b.dataset.view === 'tasks' && software) {
+      // My tasks on the software side: open software tasks assigned to you, plus reviews waiting on you.
+      b.querySelector('.badge')?.remove();
+      const me = state.user?.id;
+      const onIt = (t) => (t.assignees || (t.assigned_to ? [t.assigned_to] : [])).includes(me);
+      const reviewing = (t) => (t.reviewers || (t.reviewer ? [t.reviewer] : [])).includes(me);
+      const mine = state.softwareTasks.filter((t) => t.stage !== 'done' && (onIt(t) || (reviewing(t) && t.stage === 'review'))).length;
+      if (mine) b.append(h('span', { class: 'badge quiet', title: 'Open software tasks and reviews for you' }, mine));
+      return;
+    }
+    if (software && (b.dataset.view === 'bugs' || b.dataset.view === 'requests')) {
+      b.querySelector('.badge')?.remove();
+      const bugs = b.dataset.view === 'bugs';
+      const count = bugs ? openBugCount(state.softwareTasks) : waitingRequestCount(state.featureRequests);
+      if (count) b.append(h('span', { class: 'badge quiet', title: bugs ? 'Open bugs' : 'Requests waiting for a decision' }, count));
+      return;
+    }
     if (b.dataset.view === 'orders') {
       b.querySelector('.badge')?.remove();
       if (isMentor() && pending) b.append(h('span', { class: 'badge', title: 'Awaiting approval' }, pending));
@@ -412,15 +671,79 @@ export function render() {
     // My tasks: how many open board tasks are assigned to you in this project.
     if (b.dataset.view === 'tasks') {
       b.querySelector('.badge')?.remove();
-      const lastStage = state.softwareStages.at(-1)?.id;
-      const mine = projectType(project) === 'software'
-        ? state.softwareTasks.filter((t) => t.assigned_to === state.user?.id && (t.stage_id == null || t.stage_id !== lastStage)).length
-        : state.customParts.reduce((n, p) => n + (p.tasks || []).filter((t) => t.assigned_to === state.user?.id && !t.done).length, 0);
+      const mine = state.customParts.reduce((n, p) => n + (p.tasks || []).filter((t) => t.assigned_to === state.user?.id && !t.done).length, 0);
       if (mine) b.append(h('span', { class: 'badge quiet', title: 'Open tasks assigned to you' }, mine));
     }
   });
+  renderTabMore(tabButtons);
+  animateTopbar(tabButtons, topbarBefore);
+  // The software side has its own Board and My tasks, registered as sw-board and sw-tasks.
+  const name = software && views['sw-' + state.view] ? 'sw-' + state.view : state.view;
   const root = document.getElementById('view');
-  root.replaceChildren((views[state.view] || views.orders)());
+  root.replaceChildren((views[name] || views.board)());
+  animateView(root, `${name}:${state.project ?? ''}`);
+}
+
+// Phones: tabs past the bottom bar's slots are hidden there and listed in the More menu instead. The menu's
+// entries carry the tab's data-view, so the tab bar's own click handler (js/main.js) opens them.
+function renderTabMore(tabButtons) {
+  const more = document.querySelector('#tabs .tab-more');
+  const menu = document.querySelector('#tabs .tab-more-menu');
+  if (!more || !menu) return;
+  const shown = tabButtons.filter((b) => !b.hidden);
+  const split = phoneTabs(shown.map((b) => b.dataset.view), state.view);
+  for (const b of tabButtons) b.classList.toggle('tab-overflow', split.more.includes(b.dataset.view));
+  more.hidden = !split.more.length;
+  more.classList.toggle('active', split.moreActive);
+  // Any count on a hidden tab shows as a dot on More.
+  more.classList.toggle('has-badge', shown.some((b) => split.more.includes(b.dataset.view) && b.querySelector('.badge')));
+  setTabMoreOpen(false);
+  menu.replaceChildren(...shown.filter((b) => split.more.includes(b.dataset.view)).map((b) => {
+    const item = b.cloneNode(true);
+    item.className = 'tab-more-item' + (b.dataset.view === state.view ? ' active' : '');
+    item.setAttribute('role', 'menuitem');
+    return item;
+  }));
+}
+
+export function setTabMoreOpen(open) {
+  const more = document.querySelector('#tabs .tab-more');
+  const menu = document.querySelector('#tabs .tab-more-menu');
+  if (!more || !menu) return;
+  if (more.hidden) open = false;
+  menu.hidden = !open;
+  more.setAttribute('aria-expanded', String(open));
+  more.classList.toggle('open', open);
+}
+
+// Motion, Linear style: short, small and only when something actually changed. render() rebuilds the page on every
+// update (typing in a filter, saving), so the page only fades in when you land on a different page or project, and
+// only the thing you just added pops in: whoever creates it calls markNew() with its data-anim key before refreshing.
+let lastViewKey = null;
+const justAdded = new Set();
+
+export function markNew(...keys) {
+  for (const k of keys) justAdded.add(k);
+}
+
+function animateView(root, key) {
+  // The class goes on the page element itself, so the next redraw (a fresh element) doesn't replay it.
+  if (key !== lastViewKey) root.firstElementChild?.classList.add('view-enter');
+  lastViewKey = key;
+  if (!justAdded.size) return;
+  for (const el of root.querySelectorAll('[data-anim]')) {
+    if (justAdded.has(el.dataset.anim)) playOnce(el, 'item-new', 1200);
+  }
+  justAdded.clear();
+}
+
+// Adds a class that runs a CSS animation, then takes it off so it can run again next time.
+// A timer rather than animationend, so it also clears when reduced motion turns the animation off.
+export function playOnce(el, className, ms) {
+  el.classList.remove(className);
+  void el.offsetWidth;
+  el.classList.add(className);
+  setTimeout(() => el.classList.remove(className), ms);
 }
 
 export function seg(options, current, onPick) {
@@ -479,11 +802,122 @@ export function rerenderKeepingFocus(input) {
   }
 }
 
+// The page's filter box: it sits next to the page's add button and shows its keyboard shortcut (/) inside, until
+// you click in or type. Escape clears it, or leaves it when it's already empty.
+export const FILTER_SHORTCUT = '/';
+
+// The page's search box: a magnifying glass, "Search…", and the / shortcut shown at the right edge.
+// `label` names what it searches for screen readers ("Search tasks").
+export function filterBox({ label = 'Search', placeholder = 'Search…', value, onInput }) {
+  const glass = h('span', { class: 'filter-icon', 'aria-hidden': 'true' });
+  glass.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.75"/><path d="M10.5 10.5 14 14"/></svg>';
+  const input = h('input', {
+    type: 'search', class: 'filter-input', placeholder, value, 'aria-label': label,
+    'aria-keyshortcuts': FILTER_SHORTCUT,
+    oninput: (e) => { onInput(e.target.value); rerenderKeepingFocus(e.target); },
+    onkeydown: (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      if (!e.target.value) return e.target.blur();
+      onInput('');
+      rerenderKeepingFocus(e.target);
+    },
+  });
+  return h('div', { class: 'filter-box' }, glass, input,
+    h('kbd', { class: 'filter-kbd', 'aria-hidden': 'true', title: `Press ${FILTER_SHORTCUT} to search` }, FILTER_SHORTCUT));
+}
+
+// Single-key shortcuts only count when no Cmd, Ctrl or Alt is held (so Cmd+C still copies), nothing else has handled
+// the key, no window is open, and you aren't typing in a field.
+const isTyping = (t) => !!(t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)));
+const isBareKey = (e, modalOpen) => !(e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || modalOpen || isTyping(e.target));
+
+// Drag and drop. The slot a card dragged to height `y` lands in: before the first card whose middle is below it
+// (`mids` are the cards' vertical middles, top to bottom), or at the end.
+export function dropSlot(mids, y) {
+  const i = mids.findIndex((m) => y < m);
+  return i === -1 ? mids.length : i;
+}
+
+// Whether a dragleave really left `el`, rather than moving onto something inside it (a card in a column, the text
+// in a drop box). Some browsers don't say where the pointer went; then it counts as left only once it's outside.
+export function dragLeft(el, e) {
+  if (e.relatedTarget) return !el.contains(e.relatedTarget);
+  const r = el.getBoundingClientRect();
+  return !(e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom);
+}
+
+// Whether a key press should jump to the page's filter box.
+export function isFilterShortcut(e, { modalOpen = false } = {}) {
+  return e.key === FILTER_SHORTCUT && isBareKey(e, modalOpen);
+}
+
+// Any of these creates something new on the page you're on (a part, an order, a task, a bug...). Shift doesn't
+// matter (n and N both work); holding a key down opens one.
+export const NEW_TASK_KEYS = ['n', 'c', 't'];
+// Spread into the props of a page's main "create" control. A button is clicked; a text field (Settings' "new
+// mechanism" box and the like) gets the cursor.
+export const NEW_SHORTCUT = { 'data-new-task': '', 'aria-keyshortcuts': 'N C T' };
+// What N / C / T does: use the page's create control, if it has one. Pages without one (My Tasks, Carts...) do
+// nothing, and neither does Settings on the Software side.
+export function newShortcutAction(control, { software = false, view = '' } = {}) {
+  if (!control || (software && view === 'settings')) return null;
+  return /^(INPUT|TEXTAREA|SELECT)$/.test(control.tagName) ? 'focus' : 'click';
+}
+export function isNewTaskShortcut(e, { modalOpen = false } = {}) {
+  return NEW_TASK_KEYS.includes(String(e.key).toLowerCase()) && !e.repeat && isBareKey(e, modalOpen);
+}
+
 export function stat(label, value, extraClass = '') {
   return h('div', { class: `stat ${extraClass}` }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value));
 }
 
 export const field = (label, input, cls = '') => h('label', { class: `field ${cls}` }, h('span', {}, label), input);
+
+// A button that opens a small menu of actions (More, the account menu). items: [{ label, onClick } | { label, href }].
+// Clicking outside, pressing Escape or picking an item closes it; arrow keys move between items.
+export function menuButton(label, items, { className = 'btn', ariaLabel = null, align = 'right' } = {}) {
+  const box = h('div', { class: `menu-box align-${align}` });
+  const button = h('button', { type: 'button', class: className, 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': ariaLabel }, label);
+  const close = (focusButton = false) => {
+    if (!box.classList.contains('open')) return;
+    box.classList.remove('open');
+    button.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('mousedown', onOutside);
+    if (focusButton) button.focus();
+  };
+  function onOutside(e) {
+    if (!box.contains(e.target)) close();
+  }
+  const entries = items.filter(Boolean).map((it) => {
+    const attrs = { role: 'menuitem', class: 'menu-item' + (it.danger ? ' danger' : ''), tabindex: -1 };
+    return it.href
+      ? h('a', { ...attrs, href: it.href, onclick: () => close() }, it.label)
+      : h('button', { ...attrs, type: 'button', onclick: () => { close(); it.onClick(); } }, it.label);
+  });
+  const menu = h('div', { class: 'menu-pop', role: 'menu' }, entries);
+  button.addEventListener('click', () => {
+    if (box.classList.contains('open')) return close();
+    box.classList.add('open');
+    button.setAttribute('aria-expanded', 'true');
+    document.addEventListener('mousedown', onOutside);
+    entries[0]?.focus({ preventScroll: true });
+  });
+  menu.addEventListener('keydown', (e) => {
+    const at = entries.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      entries[(at + (e.key === 'ArrowDown' ? 1 : -1) + entries.length) % entries.length].focus();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      close(true);
+    } else if (e.key === 'Tab') {
+      close();
+    }
+  });
+  box.append(button, menu);
+  return box;
+}
 
 // ---------------------------------------------------------------------------
 // Modals
@@ -504,8 +938,12 @@ function escClose(e) {
 }
 
 export function closeModal() {
-  document.getElementById('modal-root').replaceChildren();
   document.removeEventListener('keydown', escClose);
+  // Fade and shrink out, then remove. A window opened meanwhile replaces this one at once, so only remove this one.
+  const backdrop = document.getElementById('modal-root').querySelector('.backdrop:not(.closing)');
+  if (!backdrop) return;
+  backdrop.classList.add('closing');
+  setTimeout(() => backdrop.remove(), 140);
 }
 
 // ---------------------------------------------------------------------------
@@ -608,7 +1046,7 @@ export function photoPicker({ getUrl, setUrl, label = 'Photo' }) {
     e.preventDefault();
     box.classList.add('over');
   });
-  box.addEventListener('dragleave', () => box.classList.remove('over'));
+  box.addEventListener('dragleave', (e) => { if (dragLeft(box, e)) box.classList.remove('over'); });
   box.addEventListener('drop', (e) => {
     e.preventDefault();
     box.classList.remove('over');
@@ -657,47 +1095,6 @@ export function setSize(s) {
 }
 
 // ---------------------------------------------------------------------------
-// Project types. EM (electrical/mechanical) projects have everything; Software projects only have the tabs below.
-
-export const PROJECT_TYPE_LABEL = { em: 'EM', software: 'Software' };
-export const TABS_BY_TYPE = { // Software: My tasks lists the software tasks assigned to you
-  em: ['board', 'tasks', 'orders', 'inventory', 'carts', 'budget', 'settings'],
-  software: ['board', 'tasks', 'bugs', 'features', 'settings'],
-};
-export const projectType = (p) => (p?.type && TABS_BY_TYPE[p.type] ? p.type : 'em');
-export const tabsFor = (p) => TABS_BY_TYPE[projectType(p)];
-export const isEmProject = (p = currentProject()) => projectType(p) === 'em';
-
-// The tab to show: the one asked for when this project type has it, otherwise its first tab (the board).
-export function viewFor(p, view) {
-  const tabs = tabsFor(p);
-  return tabs.includes(view) ? view : tabs[0];
-}
-
-// The project on the other side of the board's Software / Mechanical switch: a software project's paired EM
-// project, or the (open) software project paired with an EM project. Null when there is none.
-export function pairedProject(project, projects) {
-  if (!project) return null;
-  if (projectType(project) === 'software') {
-    return projects.find((p) => p.id === project.linked_project_id && projectType(p) === 'em') || null;
-  }
-  return projects.find((p) => projectType(p) === 'software' && p.linked_project_id === project.id && !p.archived) || null;
-}
-
-// The question asked before changing a project's type. Nothing is deleted either way.
-export function typeChangeMessage(p, type) {
-  return type === 'software'
-    ? `Make "${p.name}" a Software project? Its Orders, Inventory, Carts and Budget tabs will be hidden. Nothing is deleted: switch it back to EM to see its orders again.`
-    : `Make "${p.name}" an EM project? It gets the Orders, Inventory, Carts and Budget tabs.`;
-}
-
-// Projects that orders/parts can be moved to from currentId: not the current one, and only EM projects
-// when orders are among them (software projects have no orders).
-export function moveTargets(projects, currentId, { withOrders = false } = {}) {
-  return projects.filter((p) => p.id !== currentId && (!withOrders || projectType(p) === 'em'));
-}
-
-// ---------------------------------------------------------------------------
 // Moving orders and custom parts to another project (mentors)
 
 export const canMoveBetweenProjects = () => isMentor() && state.projects.length > 1;
@@ -713,11 +1110,7 @@ export function moveSummary(result, projectLabel) {
 
 // Dialog: pick the project to move these orders / custom parts to. `label` says what is being moved.
 export function openMoveToProject(label, { orderIds = [], partIds = [] }) {
-  const others = moveTargets(state.projects, state.project, { withOrders: orderIds.length > 0 });
-  if (!others.length) {
-    toast('There is no other EM project to move orders to. Add one in Settings, Projects.', true);
-    return;
-  }
+  const others = state.projects.filter((p) => p.id !== state.project);
   const target = h('select', { 'aria-label': 'Move to project' },
     others.filter((p) => !p.archived).map((p) => h('option', { value: p.id }, p.name)),
     others.some((p) => p.archived) ? h('optgroup', { label: 'Archived' }, others.filter((p) => p.archived).map((p) => h('option', { value: p.id }, p.name))) : null);

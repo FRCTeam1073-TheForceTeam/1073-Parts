@@ -1,212 +1,211 @@
-// Software board: tasks in a software project, by stage (To-do, In progress, Code review...), with a Backlog,
-// and each task's GitHub branch and pull request. Also the software side of the My tasks tab.
+// The software side of a project: the software board (Backlog → Done, with each task's branch and pull request),
+// My tasks, Bugs and Feature Requests. The pure helpers at the top are exported for tests; the rest builds the page.
 import {
-  h, api, attempt, toast, prefs, state, render, refresh, seg, stat, rerenderKeepingFocus, isMentor, personName,
-  mechById, openModal, closeModal, field, plural, currentProject, pairedProject, setProject,
+  h, api, attempt, toast, prefs, state, render, refresh, seg, stat, isMentor, personName, openModal, closeModal,
+  field, currentProject, subsystemList, plural, markNew, filterBox, dragLeft, NEW_SHORTCUT,
 } from './core.js';
-import { makeColumn, makeCard } from './board.js';
+import { makeColumn, makeCard, draggingCard, clearDragging } from './board.js';
+import { myTasksHead } from './tasks.js';
 
 // ---------------------------------------------------------------------------
-// Pure helpers (unit tested)
+// Pure helpers
 
-// Lowercase words joined by dashes, for a branch name: "Show battery voltage!" -> "show-battery-voltage".
-export function slug(text, max = 40) {
-  const s = String(text || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
-    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  return s.length > max ? s.slice(0, max).replace(/-[^-]*$/, '') || s.slice(0, max) : s;
+export const nameOf = (list, key) => list.find((x) => x.key === key)?.name || '';
+
+// A database time (UTC, "2027-01-14 18:30:00") as a short day for a list: Today, Yesterday, Jan 14, or Jan 14, 2025
+// when it's from another year. Days are counted in the viewer's time zone.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export function shortDay(value, now = new Date()) {
+  if (!value) return '';
+  const d = new Date(String(value).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? '' : 'Z'));
+  if (Number.isNaN(d.getTime())) return '';
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 86400000);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Yesterday';
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}${d.getFullYear() === now.getFullYear() ? '' : `, ${d.getFullYear()}`}`;
 }
 
-// The branch name to use for a task, so GitHub links it by number: "17-show-battery-voltage".
-export const suggestedBranch = (task) => [task.number, slug(task.title)].filter(Boolean).join('-');
-
-export const isDone = (task, stages) => task.stage_id != null && task.stage_id === stages.at(-1)?.id;
-
-// Where a task is on the board: { step, total, name }; the Backlog is step 0.
-export function stageStep(task, stages) {
-  const idx = stages.findIndex((s) => s.id === task.stage_id);
-  return idx < 0 ? { step: 0, total: stages.length, name: 'Backlog' } : { step: idx + 1, total: stages.length, name: stages[idx].name };
+// Where a task is on the board, not counting the Backlog: { step, total }, or null for a task in the Backlog.
+// With To-do, In progress, Code review, Robot testing and Done, To-do is 1/5 and Done is 5/5.
+export function stageStep(stageKey, stages) {
+  const steps = stages.filter((s) => s.key !== 'backlog');
+  const i = steps.findIndex((s) => s.key === stageKey);
+  return i < 0 ? null : { step: i + 1, total: steps.length };
 }
 
-// The four numbers over the board. Review and robot counts follow the stages named for them, so renaming
-// "Code review" to "Review" still counts.
-export function softwareStats(tasks, stages, requests = []) {
-  const inStage = (re) => {
-    const ids = stages.filter((s) => re.test(s.name)).map((s) => s.id);
-    return tasks.filter((t) => ids.includes(t.stage_id)).length;
-  };
+// The line under a task's pull request, or null when there's nothing to say.
+//   merged: "Merged into main" (or the team's main branch). closed: "Closed without merging".
+//   open or draft: the reviewers ("Review: Sam", "Review: Sam, Mo") or, for an open PR, "needs reviewer".
+export function prSummary(task, { personName: nameFor = () => null, mainBranch = 'main' } = {}) {
+  if (!task.pr_number) return null;
+  if (task.pr_state === 'merged') return `Merged into ${mainBranch || 'main'}`;
+  if (task.pr_state === 'closed') return 'Closed without merging';
+  const parts = [];
+  const reviewer = peopleLabel(reviewersOf(task).map(nameFor));
+  if (reviewer) parts.push(`Review: ${reviewer}`);
+  else if (task.pr_state !== 'draft') parts.push('needs reviewer');
+  if (!parts.length) return null;
+  const text = parts.join(' · ');
+  return text[0].toUpperCase() + text.slice(1);
+}
+
+// The numbers across the top of the software board.
+export function softwareStats(tasks) {
+  const open = tasks.filter((t) => t.stage !== 'done');
   return {
-    open: tasks.filter((t) => !isDone(t, stages)).length,
-    review: inStage(/review/i),
-    robot: inStage(/robot|test/i),
-    bugs: openBugCount(tasks, stages, requests),
+    open: open.length,
+    review: tasks.filter((t) => t.stage === 'review').length,
+    robot: tasks.filter((t) => t.stage === 'testing').length,
+    bugs: open.filter((t) => t.work_type === 'bug').length,
   };
 }
 
-// The tasks the toolbar's search and menus leave showing.
-export function filterSoftwareTasks(tasks, { query = '', subsystem = '', person = '', type = '' } = {}, userId, links = {}) {
+// The people on a task (ids). Tasks from before several assignees were allowed may still carry assigned_to.
+export const assigneesOf = (t) => (Array.isArray(t?.assignees) ? t.assignees : t?.assigned_to ? [t.assigned_to] : []);
+export const isAssigned = (t, userId) => userId != null && assigneesOf(t).includes(userId);
+// The same for reviewers. Usually one person, but a pull request can have several.
+export const reviewersOf = (t) => (Array.isArray(t?.reviewers) ? t.reviewers : t?.reviewer ? [t.reviewer] : []);
+export const isReviewer = (t, userId) => userId != null && reviewersOf(t).includes(userId);
+
+// Names for a card or row: "Maya Chen", "Maya Chen, Sam Patel", then "Maya Chen, Sam Patel +2" past `max`.
+export function peopleLabel(names, max = 2) {
+  const list = names.filter(Boolean);
+  if (list.length <= max) return list.join(', ');
+  return `${list.slice(0, max).join(', ')} +${list.length - max}`;
+}
+
+// Toolbar filters. subsystem: '' (all), 'none', or a name. person: '' (everyone), 'me', 'nobody' or a user id.
+// type: '' or a work type key. query matches the number (#17 or 17), title, note, branch and assignee.
+export function filterSoftwareTasks(tasks, { subsystem = '', person = '', type = '', query = '' } = {}, userId = null, nameFor = () => null) {
   const q = query.trim().toLowerCase().replace(/^#/, '');
   return tasks.filter((t) => {
-    if (subsystem && String(t.subsystem_id ?? 'none') !== subsystem) return false;
-    if (person === 'me' && t.assigned_to !== userId) return false;
-    if (person === 'nobody' && t.assigned_to) return false;
-    if (person && !['me', 'nobody'].includes(person) && String(t.assigned_to) !== person) return false;
+    if (subsystem === 'none' ? t.subsystem : subsystem && t.subsystem !== subsystem) return false;
+    const people = assigneesOf(t);
+    if (person === 'me' && !isAssigned(t, userId)) return false;
+    if (person === 'nobody' && people.length) return false;
+    if (person && !['me', 'nobody'].includes(person) && !people.some((id) => String(id) === person)) return false;
     if (type && t.work_type !== type) return false;
-    if (q && !(String(t.number) === q || [t.title, t.status_note, t.description, t.branch, links[t.id]?.branch]
-      .some((f) => (f || '').toLowerCase().includes(q)))) return false;
+    if (q && String(t.number) !== q && ![t.title, t.note, t.branch, t.subsystem, ...people.map(nameFor)].some((f) => (f || '').toLowerCase().includes(q))) return false;
     return true;
   });
 }
 
-// Open bug reports, plus open Bug tasks that weren't made from a report (so one bug isn't counted twice).
-const CLOSED_BUG = ['Fixed', "Won't fix"];
-export function openBugCount(tasks, stages, requests = []) {
-  const bugs = requests.filter((r) => r.kind === 'bug');
-  const fromReports = new Set(bugs.map((r) => r.task_id).filter(Boolean));
-  return bugs.filter((r) => !CLOSED_BUG.includes(r.status)).length
-    + tasks.filter((t) => t.work_type === 'Bug' && !isDone(t, stages) && !fromReports.has(t.id)).length;
-}
-
-// Links to GitHub pages for a branch: the branch, and the page that opens a pull request from it.
-const branchPath = (name) => String(name).split('/').map(encodeURIComponent).join('/');
-export const compareUrl = (repo, branch) => `https://github.com/${repo}/compare/${branchPath(branch)}?expand=1`;
-
 export const SOFTWARE_SORTS = [['board', 'Board order'], ['number', 'Task number'], ['updated', 'Recently changed']];
 
+// Order of tasks within a stage. 'board' is the drag-and-drop order; ties keep it.
 export function sortSoftwareTasks(tasks, mode) {
   const byBoard = (a, b) => a.sort - b.sort || a.id - b.id;
-  const cmp = {
-    number: (a, b) => a.number - b.number,
-    updated: (a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) || byBoard(a, b),
-  }[mode] || byBoard;
-  return tasks.slice().sort(cmp);
+  if (mode === 'number') return tasks.slice().sort((a, b) => a.number - b.number);
+  if (mode === 'updated') return tasks.slice().sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) || byBoard(a, b));
+  return tasks.slice().sort(byBoard);
 }
 
-const CHECKS_TEXT = { passing: 'Checks passing', failing: 'Checks failing', pending: 'Checks running' };
-
-// What the card says about a task's pull request: { label, state, detail } or null when there is none.
-export function prSummary(link) {
-  const pr = link?.pr;
-  if (!pr) return null;
-  const label = { open: 'Open', draft: 'Draft', merged: 'Merged', closed: 'Closed' }[pr.state] || pr.state;
-  let detail = '';
-  if (pr.state === 'merged') detail = `Merged into ${pr.base || 'main'}`;
-  else if (pr.state === 'closed') detail = 'Closed without merging';
-  else detail = [CHECKS_TEXT[pr.checks], pr.state === 'draft' ? null : pr.review].filter(Boolean).join(' · ');
-  return { label, state: pr.state, detail };
+// A link into the project's repository for a branch or a pull request, or null when no repository is set.
+export function repoLink(repo, kind, value) {
+  if (!repo || value == null || value === '') return null;
+  if (kind === 'branch') return `${repo}/tree/${String(value).split('/').map(encodeURIComponent).join('/')}`;
+  if (kind === 'pr') return `${repo}/pull/${Number(value)}`;
+  return null;
 }
 
-// The software tasks assigned to someone that aren't done, in board order: the first stage's first.
-export function mySoftwareTasks(tasks, stages, userId) {
-  const order = (t) => (t.stage_id == null ? -1 : stages.findIndex((s) => s.id === t.stage_id));
-  const mine = tasks.filter((t) => t.assigned_to === userId);
+// A branch name for a task: its number and the first words of its title, like "17-battery-voltage-dashboard".
+export function branchSuggestion(number, title) {
+  const words = String(title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ')
+    .filter((w) => w && !['a', 'an', 'the', 'on', 'of', 'to', 'for', 'and', 'in', 'show'].includes(w));
+  let slug = '';
+  for (const w of words) {
+    if ((slug + '-' + w).length > 32) break;
+    slug = slug ? `${slug}-${w}` : w;
+  }
+  return [number, slug].filter(Boolean).join('-');
+}
+
+// One person's software work: reviews waiting on them, their open tasks by stage, and what they finished.
+export function softwareMyTasks(tasks, userId) {
+  const sorted = sortSoftwareTasks(tasks, 'board');
+  const mine = sorted.filter((t) => isAssigned(t, userId));
+  const byStage = {};
+  for (const t of mine.filter((x) => x.stage !== 'done')) (byStage[t.stage] ||= []).push(t);
   return {
-    open: mine.filter((t) => !isDone(t, stages)).sort((a, b) => order(b) - order(a) || a.number - b.number),
-    done: mine.filter((t) => isDone(t, stages)),
+    reviews: sorted.filter((t) => t.stage === 'review' && isReviewer(t, userId) && !isAssigned(t, userId)),
+    byStage,
+    done: mine.filter((t) => t.stage === 'done').sort((a, b) => String(b.done_at || '').localeCompare(String(a.done_at || ''))),
   };
 }
 
-// ---------------------------------------------------------------------------
-// GitHub status for the open project, fetched when the board shows and kept for a minute.
-
-const GITHUB_FRESH_MS = 60 * 1000;
-let githubFor = null; // project id the current status belongs to
-
-export function loadGithub(force = false) {
-  const project = currentProject();
-  const gh = state.github;
-  if (!project?.github_repo) { state.github = { repo: null, links: {}, error: null, at: 0 }; return; }
-  if (gh?.loading) return;
-  if (!force && githubFor === project.id && gh?.at && Date.now() - gh.at < GITHUB_FRESH_MS) return;
-  state.github = { ...(githubFor === project.id ? gh : { links: {} }), loading: true };
-  githubFor = project.id;
-  api('GET', '/api/github/status')
-    .then((res) => { state.github = { ...res, at: Date.now(), loading: false }; })
-    .catch((err) => { state.github = { repo: project.github_repo, links: {}, error: err.message, at: Date.now(), loading: false }; })
-    .finally(() => { if (state.project === project.id) render(); });
+// The Bugs page: open bugs grouped by board stage (newest first in each), the fixed ones (most recently fixed first),
+// and the counts for the numbers at the top.
+export function bugSections(tasks) {
+  const bugs = tasks.filter((t) => t.work_type === 'bug').sort((a, b) => b.number - a.number);
+  const open = bugs.filter((t) => t.stage !== 'done');
+  const byStage = {};
+  for (const t of open) (byStage[t.stage] ||= []).push(t);
+  return {
+    byStage,
+    fixed: bugs.filter((t) => t.stage === 'done').sort((a, b) => String(b.done_at || '').localeCompare(String(a.done_at || '')) || b.number - a.number),
+    counts: {
+      open: open.length,
+      unassigned: open.filter((t) => !assigneesOf(t).length).length,
+      active: open.filter((t) => ['progress', 'review', 'testing'].includes(t.stage)).length,
+      fixed: bugs.length - open.length,
+    },
+  };
 }
 
-const links = () => state.github?.links || {};
+// The Feature Requests page: requests by status, newest first in each. New, Under review and Accepted are still
+// open; Done and Declined are closed.
+export const OPEN_REQUEST_STATUSES = ['new', 'review', 'accepted'];
+export const CLOSED_REQUEST_STATUSES = ['done', 'declined'];
+export function requestSections(requests) {
+  const byStatus = {};
+  const newest = (a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || b.id - a.id;
+  for (const r of requests.slice().sort(newest)) (byStatus[r.status] ||= []).push(r);
+  const count = (keys) => keys.reduce((n, k) => n + (byStatus[k]?.length || 0), 0);
+  return { byStatus, open: count(OPEN_REQUEST_STATUSES), closed: count(CLOSED_REQUEST_STATUSES) };
+}
+
+// Feature requests in the order they need attention: New, Under review, Accepted, Done, Declined; newest first within each.
+export function sortFeatureRequests(requests, statuses) {
+  const order = ['new', 'review', 'accepted', 'done', 'declined'].filter((k) => statuses.some((s) => s.key === k));
+  const rank = (r) => (order.indexOf(r.status) + 1 || order.length + 1);
+  return requests.slice().sort((a, b) => rank(a) - rank(b) || String(b.created_at || '').localeCompare(String(a.created_at || '')) || b.id - a.id);
+}
 
 // ---------------------------------------------------------------------------
 // Small pieces
 
-const SVG = 'http://www.w3.org/2000/svg';
-function icon(kind) {
-  const svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('class', 'gh-icon');
-  svg.setAttribute('aria-hidden', 'true');
-  const shapes = kind === 'branch'
-    ? [['circle', { cx: 4.5, cy: 3.5, r: 1.6 }], ['circle', { cx: 4.5, cy: 12.5, r: 1.6 }], ['circle', { cx: 11.5, cy: 4.5, r: 1.6 }],
-      ['path', { d: 'M4.5 5.1v5.8M11.5 6.1c0 3-7 2.4-7 4.8' }]]
-    : [['circle', { cx: 4.5, cy: 3.5, r: 1.6 }], ['circle', { cx: 4.5, cy: 12.5, r: 1.6 }], ['circle', { cx: 11.5, cy: 12.5, r: 1.6 }],
-      ['path', { d: 'M4.5 5.1v5.8M11.5 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6' }]];
-  for (const [tag, attrs] of shapes) {
-    const el = document.createElementNS(SVG, tag);
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-    svg.append(el);
-  }
-  return svg;
+const ICONS = {
+  // Simple line icons drawn on a 16px grid (not copied from any icon set).
+  branch: '<circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 6.6c0 2.6-7 2.2-7 4.3"/>',
+  pr: '<circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="12.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 10.9V6.5a2 2 0 0 0-2-2H7.5M9 3 7.5 4.5 9 6"/>',
+};
+function icon(name) {
+  const span = h('span', { class: 'sw-icon', 'aria-hidden': 'true' });
+  span.innerHTML = `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+  return span;
 }
 
-const typeClass = (type) => `wt wt-${slug(type)}`;
-const stop = (e) => e.stopPropagation();
+const stages = () => state.software.stages;
+const stageColor = (key) => stages().find((s) => s.key === key)?.color || '#71717a';
+const repo = () => currentProject()?.repo_url || null;
+const canDelete = (item) => isMentor() || item.created_by === state.user?.id;
 
-async function copyText(text) {
-  await attempt(async () => { await navigator.clipboard.writeText(text); toast(`Copied ${text}`); });
+// A link that opens in a new tab without opening the card, or plain text when there's no link.
+function maybeLink(href, cls, text) {
+  return href
+    ? h('a', { class: cls, href, target: '_blank', rel: 'noopener', onclick: (e) => e.stopPropagation() }, text)
+    : h('span', { class: cls }, text);
 }
 
-// The card's GitHub lines: the branch (a link), then its pull request with state and checks, or a link to open one.
-function githubLines(task, { compact = false } = {}) {
-  const repo = state.github?.repo;
-  if (!repo) return null;
-  const link = links()[task.id];
-  const loading = state.github?.loading && !link;
-  const branch = link?.branch;
-  const pr = prSummary(link);
-  const ext = (href, cls, title, ...kids) => h('a', { class: cls, href, target: '_blank', rel: 'noopener', onclick: stop, title }, ...kids);
+// A task's branch and pull request, linked to the repository when one is set in Settings (plain text otherwise).
+const branchLink = (t) => (t.branch ? maybeLink(repoLink(repo(), 'branch', t.branch), 'sw-branch', t.branch) : null);
+const prLink = (t, text = `#${t.pr_number}`) => (t.pr_number ? maybeLink(repoLink(repo(), 'pr', t.pr_number), 'sw-pr', text) : null);
 
-  let branchRow;
-  if (branch) {
-    branchRow = [
-      ext(link.branchUrl, 'kbranch', link.branchExists ? `Open ${branch} on GitHub` : 'This branch was deleted on GitHub', branch),
-      link.branchExists ? null : h('span', { class: 'kgit-none' }, 'deleted'),
-    ];
-  } else if (loading) {
-    branchRow = [h('span', { class: 'kgit-none' }, 'Checking GitHub…')];
-  } else {
-    const name = suggestedBranch(task);
-    branchRow = [h('span', { class: 'kgit-none' }, 'No branch yet'),
-      compact ? null : h('button', { type: 'button', class: 'linkish kgit-copy', title: `Copy the branch name ${name}`, onclick: (e) => { stop(e); copyText(name); } }, 'Copy name')];
-  }
-
-  let prRow = null;
-  if (pr) {
-    prRow = [ext(link.pr.url, 'kpr', link.pr.title, `PR #${link.pr.number}`), h('span', { class: `pr-pill pr-${pr.state}` }, pr.label)];
-  } else if (branch && link.branchExists) {
-    prRow = [ext(compareUrl(repo, branch), 'kpr-open', 'Open a pull request for this branch on GitHub', 'Open pull request ↗')];
-  } else if (branch) {
-    prRow = [h('span', { class: 'kgit-none' }, 'No pull request')];
-  }
-
-  const checks = link?.pr?.checks && ['open', 'draft'].includes(pr?.state);
-  return h('div', { class: 'kgit' + (compact ? ' compact' : '') },
-    h('div', { class: 'kgit-row' }, icon('branch'), ...branchRow),
-    prRow ? h('div', { class: 'kgit-row' }, icon('pr'), ...prRow) : null,
-    pr?.detail && !compact ? (checks
-      ? ext(`${link.pr.url}/checks`, `kgit-detail checks-${link.pr.checks}`, 'See the checks on GitHub', pr.detail)
-      : h('div', { class: 'kgit-detail' }, pr.detail)) : null);
+function prBadge(task) {
+  if (!task.pr_state) return null;
+  return h('span', { class: `pr-badge ${task.pr_state}` }, nameOf(state.software.prStates, task.pr_state));
 }
-
-function tags(task) {
-  const sub = mechById(task.subsystem_id);
-  return h('div', { class: 'ktags' },
-    sub ? h('span', { class: 'ktag' }, sub.name) : null,
-    h('span', { class: `ktag ${typeClass(task.work_type)}` }, task.work_type));
-}
-
-// ---------------------------------------------------------------------------
-// Board
 
 function setUi(key, value, persist = false) {
   state.ui[key] = value;
@@ -214,304 +213,523 @@ function setUi(key, value, persist = false) {
   render();
 }
 
-const ui = () => {
-  const u = state.ui;
-  u.swQuery ??= '';
-  u.swSubsystem ??= '';
-  u.swPerson ??= '';
-  u.swType ??= '';
-  u.swView ??= prefs.get('swView', 'board');
-  u.swSort ??= prefs.get('swSort', 'board');
-  u.swBacklogOpen ??= prefs.get('swBacklogOpen', false);
-  return u;
-};
+// ---------------------------------------------------------------------------
+// Board
 
-async function moveTask(id, stageId, beforeId) {
+async function moveTask(id, stage, beforeId) {
   const task = state.softwareTasks.find((t) => t.id === id);
   if (!task) return;
-  const updated = await attempt(() => api('POST', `/api/software-tasks/${id}/move`, { stage_id: stageId, before_id: beforeId }));
+  const updated = await attempt(() => api('POST', `/api/software-tasks/${id}/move`, { stage, before_id: beforeId }));
   if (!updated) return refresh();
   Object.assign(task, updated);
   render();
 }
 
-function taskCard(task, stages) {
-  const step = stageStep(task, stages);
-  const color = stages[step.step - 1]?.color;
-  const who = personName(task.assigned_to);
-  const pct = step.total ? Math.round((step.step / step.total) * 100) : 0;
-  return makeCard(task.id, 'software', true, () => openSoftwareTaskModal(task), [
-    tags(task),
-    h('div', { class: 'kcard-title' }, h('span', { class: 'knum' }, `#${task.number} `), task.title),
-    step.step ? h('div', { class: 'kprogress', title: `Stage ${step.step} of ${step.total}: ${step.name}` },
+function taskCard(t) {
+  const step = stageStep(t.stage, stages());
+  const summary = prSummary(t, { personName, mainBranch: state.settings.software_main_branch });
+  return makeCard(t.id, 'software', true, () => openSoftwareTaskModal(t), [
+    h('div', { class: 'sw-chips' },
+      t.subsystem ? h('span', { class: 'sw-chip' }, t.subsystem) : null,
+      h('span', { class: 'sw-chip type' }, nameOf(state.software.workTypes, t.work_type))),
+    h('div', { class: 'sw-title' }, h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title),
+    step ? h('div', { class: 'kprogress', title: `Stage ${step.step} of ${step.total}: ${nameOf(stages(), t.stage)}` },
       h('span', { class: 'klabel' }, 'Stage'),
-      h('div', { class: 'kbar stage' }, h('div', { style: { width: pct + '%', background: color } })),
+      h('div', { class: 'kbar stage' }, h('div', { style: { width: `${Math.round((step.step / step.total) * 100)}%`, background: stageColor(t.stage) } })),
       h('span', { class: 'kcount-n' }, `${step.step}/${step.total}`)) : null,
-    task.status_note ? h('div', { class: 'knote' }, task.status_note) : null,
-    h('div', { class: 'kwho' + (who ? '' : ' none') }, who || 'Unassigned'),
-    githubLines(task),
+    t.note ? h('div', { class: 'sw-note' }, t.note) : null,
+    peopleChip(assigneesOf(t), 'sw-who'),
+    h('div', { class: 'sw-git' },
+      t.branch
+        ? h('div', { class: 'sw-git-row' }, icon('branch'), maybeLink(repoLink(repo(), 'branch', t.branch), 'sw-branch', t.branch))
+        : t.pr_number ? null : h('div', { class: 'sw-git-row sw-muted' }, 'No branch yet'),
+      t.pr_number
+        ? h('div', { class: 'sw-git-row' }, icon('pr'), maybeLink(repoLink(repo(), 'pr', t.pr_number), 'sw-pr', `PR #${t.pr_number}`), prBadge(t))
+        : t.branch ? h('div', { class: 'sw-git-row sw-muted' }, icon('pr'), 'No pull request yet') : null,
+      summary ? h('div', { class: 'sw-muted sw-summary' }, summary) : null),
   ]);
 }
 
-function backlogColumn(tasks) {
-  const u = ui();
-  if (!u.swBacklogOpen) {
-    const strip = h('button', { type: 'button', class: 'kbacklog-strip', title: 'Show the Backlog', 'aria-label': `Show the Backlog (${tasks.length})`,
-      onclick: () => setUi('swBacklogOpen', true, true) },
-    h('span', { class: 'kbacklog-chev', 'aria-hidden': 'true' }, '›'), h('span', { class: 'kbacklog-name' }, 'Backlog'), h('span', { class: 'kcount' }, tasks.length));
-    // Cards can still be dropped on the folded Backlog.
-    strip.addEventListener('dragover', (e) => { e.preventDefault(); strip.classList.add('over'); });
-    strip.addEventListener('dragleave', () => strip.classList.remove('over'));
-    strip.addEventListener('drop', (e) => {
+// The Backlog sits on the left as a narrow rail until it's opened. A task dropped on the rail goes to the end of the Backlog.
+let backlogToggled = false; // set by the toggle, so only that redraw slides the backlog in
+
+function backlog(tasks) {
+  const enter = backlogToggled;
+  backlogToggled = false;
+  const cards = sortSoftwareTasks(tasks, state.ui.swSort).map(taskCard);
+  // Opening or closing the backlog slides it in, so it doesn't just jump.
+  const toggle = () => {
+    backlogToggled = true;
+    setUi('swBacklogOpen', !state.ui.swBacklogOpen, true);
+  };
+  if (!state.ui.swBacklogOpen) {
+    const rail = h('button', { type: 'button', class: 'sw-rail', 'aria-expanded': 'false', title: 'Show the backlog', onclick: toggle },
+      h('span', { class: 'sw-rail-chev', 'aria-hidden': 'true' }, '›'),
+      h('span', { class: 'sw-rail-label' }, 'Backlog'),
+      h('span', { class: 'sw-rail-count' }, cards.length));
+    rail.addEventListener('dragover', (e) => {
+      if (!draggingCard()) return;
       e.preventDefault();
-      strip.classList.remove('over');
-      const id = Number(e.dataTransfer.getData('text/plain'));
-      if (id) moveTask(id, null, null);
+      rail.classList.add('over');
     });
-    return strip;
+    rail.addEventListener('dragleave', (e) => { if (dragLeft(rail, e)) rail.classList.remove('over'); });
+    rail.addEventListener('drop', (e) => {
+      e.preventDefault();
+      rail.classList.remove('over');
+      const d = draggingCard();
+      clearDragging();
+      if (d) moveTask(d.id, 'backlog', null);
+    });
+    if (enter) rail.classList.add('slide-in');
+    return rail;
   }
-  const col = makeColumn({
-    id: 'backlog', name: 'Backlog', color: 'var(--faint)', cards: tasks.map((t) => taskCard(t, state.softwareStages)),
-    onDrop: (id, before) => moveTask(id, null, ui().swSort === 'board' ? before : null),
-    footer: h('button', { class: 'kadd', onclick: () => openSoftwareTaskModal(null, { stage_id: null }) }, '+ Add to backlog'),
+  const column = makeColumn({
+    id: 'backlog', name: 'Backlog', color: stageColor('backlog'), cards, className: 'sw-backlog',
+    // The whole header is the close button, not just the arrow.
+    head: h('header', { class: 'kcol-head sw-backlog-head' },
+      h('button', { type: 'button', class: 'sw-collapse', 'aria-expanded': 'true', title: 'Hide the backlog', onclick: toggle },
+        h('span', { class: 'sw-collapse-chev', 'aria-hidden': 'true' }, '‹'),
+        h('span', { class: 'kcol-name' }, 'Backlog'), h('span', { class: 'kcount' }, cards.length))),
+    onDrop: (id, before) => moveTask(id, 'backlog', state.ui.swSort === 'board' ? before : null),
+    footer: h('button', { class: 'kadd', onclick: () => openSoftwareTaskModal(null, { stage: 'backlog' }) }, '+ Add'),
   });
-  col.classList.add('kbacklog');
-  const head = col.querySelector('.kcol-head');
-  head.prepend(h('button', { type: 'button', class: 'kbacklog-fold', title: 'Fold the Backlog away', 'aria-label': 'Fold the Backlog away',
-    onclick: () => setUi('swBacklogOpen', false, true) }, '‹'));
-  head.querySelector('.dot')?.remove();
-  return col;
+  if (enter) column.classList.add('slide-in');
+  return column;
 }
 
-function board(tasks) {
-  const stages = state.softwareStages;
-  const sorted = (list) => sortSoftwareTasks(list, ui().swSort);
-  return h('div', { class: 'kboard software' },
-    backlogColumn(sorted(tasks.filter((t) => t.stage_id == null))),
-    stages.map((s, i) => makeColumn({
-      id: s.id, name: s.name, color: s.color,
-      cards: sorted(tasks.filter((t) => t.stage_id === s.id)).map((t) => taskCard(t, stages)),
-      onDrop: (id, before) => moveTask(id, s.id, ui().swSort === 'board' ? before : null),
-      footer: i === 0 ? h('button', { class: 'kadd', onclick: () => openSoftwareTaskModal(null, { stage_id: s.id }) }, '+ Add') : null,
+function softwareBoard(tasks) {
+  const inStage = (key) => tasks.filter((t) => t.stage === key);
+  return h('div', { class: 'kboard swboard' },
+    backlog(inStage('backlog')),
+    stages().filter((s) => s.key !== 'backlog').map((s) => makeColumn({
+      id: s.key, name: s.name, color: s.color,
+      cards: sortSoftwareTasks(inStage(s.key), state.ui.swSort).map(taskCard),
+      // When sorted another way the column order isn't the drag order, so a drop just moves the task there.
+      onDrop: (id, before) => moveTask(id, s.key, state.ui.swSort === 'board' ? before : null),
+      footer: s.key === 'todo' ? h('button', { class: 'kadd', onclick: () => openSoftwareTaskModal(null, { stage: 'todo' }) }, '+ Add') : null,
     })));
 }
 
-function list(tasks) {
-  const stages = state.softwareStages;
-  const groups = [{ id: null, name: 'Backlog', color: 'var(--faint)' }, ...stages];
-  return groups.map((g) => {
-    const rows = sortSoftwareTasks(tasks.filter((t) => (t.stage_id ?? null) === g.id), ui().swSort);
-    if (!rows.length) return null;
-    return h('section', { class: 'group' },
-      h('div', { class: 'group-head' }, h('h3', {}, h('span', { class: 'dot', style: { background: g.color } }), g.name), h('span', { class: 'meta' }, plural(rows.length, 'task'))),
-      h('table', { class: 'plain board-list' },
-        h('thead', {}, h('tr', {}, h('th', { class: 'num' }, '#'), h('th', {}, 'Task'), h('th', {}, 'Subsystem'), h('th', {}, 'Type'),
-          h('th', {}, 'Assigned'), h('th', {}, 'Branch / pull request'), h('th', {}, 'Stage'))),
-        h('tbody', {}, rows.map((t) => h('tr', {},
-          h('td', { class: 'num' }, t.number),
-          h('td', {}, h('button', { class: 'linkish part-name', onclick: () => openSoftwareTaskModal(t) }, t.title), t.status_note ? h('div', { class: 'part-sub' }, t.status_note) : null),
-          h('td', {}, mechById(t.subsystem_id)?.name || '—'),
-          h('td', {}, h('span', { class: `ktag ${typeClass(t.work_type)}` }, t.work_type)),
-          h('td', {}, personName(t.assigned_to) || '—'),
-          h('td', {}, githubLines(t, { compact: true }) || '—'),
-          h('td', {}, h('select', { 'aria-label': 'Stage', onchange: (e) => moveTask(t.id, e.target.value ? Number(e.target.value) : null, null) },
-            h('option', { value: '', selected: t.stage_id == null }, 'Backlog'),
-            stages.map((s) => h('option', { value: s.id, selected: s.id === t.stage_id }, s.name)))))))));
-  });
+function softwareList(tasks) {
+  const groups = stages().map((s) => ({ s, rows: sortSoftwareTasks(tasks.filter((t) => t.stage === s.key), state.ui.swSort) })).filter((g) => g.rows.length);
+  if (!groups.length) return h('div', { class: 'empty' }, 'No tasks match these filters.');
+  return groups.map(({ s, rows }) => h('section', { class: 'group' },
+    h('div', { class: 'group-head' }, h('h3', {}, h('span', { class: 'dot', style: { background: s.color } }), s.name), h('span', { class: 'meta' }, plural(rows.length, 'task'))),
+    h('table', { class: 'plain sw-list-table' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Task'), h('th', {}, 'Subsystem'), h('th', {}, 'Type'), h('th', {}, 'Assigned'), h('th', {}, 'Branch'), h('th', {}, 'Pull request'), h('th', {}, 'Stage'))),
+      h('tbody', {}, rows.map((t) => h('tr', {},
+        h('td', {}, h('button', { class: 'linkish part-name', onclick: () => openSoftwareTaskModal(t) }, h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title),
+          t.note ? h('div', { class: 'part-sub' }, t.note) : null),
+        h('td', {}, t.subsystem || '—'),
+        h('td', {}, nameOf(state.software.workTypes, t.work_type)),
+        h('td', {}, peopleLabel(assigneesOf(t).map(personName), 3) || '—'),
+        h('td', {}, t.branch ? maybeLink(repoLink(repo(), 'branch', t.branch), 'sw-branch', t.branch) : '—'),
+        h('td', {}, t.pr_number ? h('span', { class: 'sw-git-row' }, maybeLink(repoLink(repo(), 'pr', t.pr_number), 'sw-pr', `#${t.pr_number}`), prBadge(t)) : '—'),
+        h('td', {}, h('select', { 'aria-label': 'Stage', onchange: (e) => moveTask(t.id, e.target.value, null) },
+          stages().map((st) => h('option', { value: st.key, selected: st.key === t.stage }, st.name))))))))));
 }
 
-// Software / Mechanical: jump to the paired project's board.
-export function pairSwitch(project) {
-  const other = pairedProject(project, state.projects);
-  if (!other) return null;
-  const software = project.type === 'software';
-  return seg([['software', 'Software'], ['mechanical', 'Mechanical']], software ? 'software' : 'mechanical', (v) => {
-    if ((v === 'software') !== software) attempt(() => setProject(other.id));
-  });
-}
-
-function githubBar() {
-  const gh = state.github;
-  const project = currentProject();
-  if (!project?.github_repo) {
-    return h('p', { class: 'note gh-bar' }, isMentor()
-      ? h('span', {}, 'Link this project to its GitHub repository to see each task\'s branch and pull request. ',
-        h('button', { type: 'button', class: 'linkish', onclick: () => { prefs.set('settingsSection', 'software'); state.view = 'settings'; render(); } }, 'Set it up in Settings'))
-      : 'Ask a mentor to link this project to its GitHub repository to see branches and pull requests here.');
-  }
-  const ago = gh?.at ? Math.max(0, Math.round((Date.now() - gh.at) / 60000)) : null;
-  return h('p', { class: 'note gh-bar' + (gh?.error ? ' bad' : '') },
-    h('a', { href: `https://github.com/${project.github_repo}`, target: '_blank', rel: 'noopener' }, project.github_repo), ' · ',
-    gh?.loading ? 'checking GitHub…' : gh?.error ? gh.error : ago == null ? '' : ago < 1 ? 'updated just now' : `updated ${ago} min ago`,
-    gh?.loading ? null : h('button', { type: 'button', class: 'linkish gh-refresh', onclick: () => loadGithub(true) }, 'Refresh'));
+// Every subsystem in the settings list, plus any a task already uses that has since left the list.
+function subsystemOptions(extra = []) {
+  return [...new Set([...subsystemList(), ...extra.filter(Boolean)])];
 }
 
 export function renderSoftwareBoard() {
-  const u = ui();
-  const project = currentProject();
-  loadGithub();
-  const stages = state.softwareStages;
+  const ui = state.ui;
   const all = state.softwareTasks;
-  const tasks = filterSoftwareTasks(all, { query: u.swQuery, subsystem: u.swSubsystem, person: u.swPerson, type: u.swType }, state.user.id, links());
-  const counts = softwareStats(all, stages, state.softwareRequests);
-
+  const s = softwareStats(all);
   const stats = h('div', { class: 'stats' },
-    stat('Open tasks', counts.open),
-    stat('Awaiting review', counts.review),
-    stat('Needs robot', counts.robot),
-    stat('Open bugs', counts.bugs, counts.bugs ? 'attn' : ''));
-  stats.lastChild.classList.add('clickable');
-  stats.lastChild.title = 'Open the Bugs tab';
-  stats.lastChild.addEventListener('click', () => { state.view = 'bugs'; render(); });
+    stat('Open tasks', s.open),
+    stat('Awaiting review', s.review),
+    stat('Needs robot', s.robot),
+    stat('Open bugs', s.bugs));
 
-  const toolbar = h('div', { class: 'toolbar' },
-    pairSwitch(project),
-    seg([['board', 'Board'], ['list', 'List']], u.swView, (v) => setUi('swView', v, true)),
-    h('input', { type: 'search', placeholder: 'Filter… (or #14)', value: u.swQuery, oninput: (e) => { u.swQuery = e.target.value; rerenderKeepingFocus(e.target); } }),
+  const toolbar = h('div', { class: 'toolbar sw-toolbar' }, h('div', { class: 'toolbar-filters' },
+    seg([['board', 'Board'], ['list', 'List']], ui.swView, (v) => setUi('swView', v, true)),
     h('select', { 'aria-label': 'Subsystem', onchange: (e) => setUi('swSubsystem', e.target.value) },
       h('option', { value: '' }, 'All subsystems'),
-      state.mechanisms.map((m) => h('option', { value: String(m.id), selected: u.swSubsystem === String(m.id) }, m.name)),
-      h('option', { value: 'none', selected: u.swSubsystem === 'none' }, 'No subsystem')),
+      subsystemOptions(all.map((t) => t.subsystem)).map((name) => h('option', { value: name, selected: ui.swSubsystem === name }, name)),
+      h('option', { value: 'none', selected: ui.swSubsystem === 'none' }, 'No subsystem')),
     h('select', { 'aria-label': 'Person', onchange: (e) => setUi('swPerson', e.target.value) },
       h('option', { value: '' }, 'Everyone'),
-      h('option', { value: 'me', selected: u.swPerson === 'me' }, 'Assigned to me'),
-      h('option', { value: 'nobody', selected: u.swPerson === 'nobody' }, 'Not assigned'),
-      state.team.map((p) => h('option', { value: String(p.id), selected: u.swPerson === String(p.id) }, p.display_name))),
+      h('option', { value: 'me', selected: ui.swPerson === 'me' }, 'Assigned to me'),
+      h('option', { value: 'nobody', selected: ui.swPerson === 'nobody' }, 'Not assigned'),
+      state.team.map((u) => h('option', { value: String(u.id), selected: ui.swPerson === String(u.id) }, u.display_name))),
     h('select', { 'aria-label': 'Work type', onchange: (e) => setUi('swType', e.target.value) },
       h('option', { value: '' }, 'All work types'),
-      state.workTypes.map((t) => h('option', { value: t, selected: u.swType === t }, t))),
+      state.software.workTypes.map((w) => h('option', { value: w.key, selected: ui.swType === w.key }, w.name))),
     h('select', { 'aria-label': 'Sort tasks', onchange: (e) => setUi('swSort', e.target.value, true) },
-      SOFTWARE_SORTS.map(([v, l]) => h('option', { value: v, selected: u.swSort === v }, `Sort: ${l}`))),
-    h('div', { class: 'grow' }),
-    h('button', { class: 'btn primary', onclick: () => openSoftwareTaskModal(null, { stage_id: stages[0]?.id ?? null }) }, '+ Software task'));
+      SOFTWARE_SORTS.map(([v, l]) => h('option', { value: v, selected: ui.swSort === v }, `Sort: ${l}`)))),
+    h('div', { class: 'toolbar-actions' },
+      filterBox({ label: 'Search tasks', value: ui.swQuery, onInput: (v) => { ui.swQuery = v; } }),
+      h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openSoftwareTaskModal(null, {
+        subsystem: ui.swSubsystem && ui.swSubsystem !== 'none' ? ui.swSubsystem : null, work_type: ui.swType || undefined,
+      }) }, '+ Task')));
 
-  // A new project still shows its columns (the list view has nothing to list), with a tip on how tasks link to GitHub.
-  const tip = all.length ? null : h('p', { class: 'note sw-tip' },
-    'No software tasks yet. Click "+ Software task" or "+ Add" to add the first one. Name its branch starting with the task number (for #1: 1-short-name) and it links to GitHub on its own.');
-  return h('div', {}, stats, toolbar, githubBar(), tip, u.swView === 'list' && all.length ? list(tasks) : board(tasks));
+  const tasks = filterSoftwareTasks(all, { subsystem: ui.swSubsystem, person: ui.swPerson, type: ui.swType, query: ui.swQuery }, state.user.id, personName);
+  return h('div', {}, stats, toolbar, ui.swView === 'list' ? softwareList(tasks) : softwareBoard(tasks));
 }
 
 // ---------------------------------------------------------------------------
-// Add / edit a task
+// Task window (new or existing)
 
 export function openSoftwareTaskModal(task, defaults = {}) {
-  const src = task || { title: '', work_type: 'Feature', stage_id: state.softwareStages[0]?.id ?? null, ...defaults };
-  const stages = state.softwareStages;
-  const title = h('input', { type: 'text', value: src.title || '', required: true, maxlength: 120, placeholder: 'e.g. AprilTag pose estimate' });
-  const subsystem = h('select', {},
-    h('option', { value: '' }, 'No subsystem'),
-    state.mechanisms.map((m) => h('option', { value: m.id, selected: m.id === src.subsystem_id }, m.name)));
-  const type = h('select', {}, state.workTypes.map((t) => h('option', { value: t, selected: t === src.work_type }, t)));
-  const stage = h('select', {},
-    h('option', { value: '', selected: src.stage_id == null }, 'Backlog'),
-    stages.map((s) => h('option', { value: s.id, selected: s.id === src.stage_id }, s.name)));
-  const person = h('select', {},
-    h('option', { value: '' }, 'Unassigned'),
-    state.team.map((p) => h('option', { value: p.id, selected: p.id === src.assigned_to }, p.display_name)));
-  const note = h('input', { type: 'text', value: src.status_note || '', maxlength: 80, placeholder: 'e.g. Needs robot time, Blocked by: sensor mount' });
-  const branch = h('input', { type: 'text', value: src.branch || '', spellcheck: false, class: 'mono' });
-  const description = h('textarea', { rows: 4, placeholder: 'What needs doing, how to test it, links…' }, src.description || '');
+  const t = task || { work_type: 'feature', stage: 'todo', ...defaults };
+  const sel = (label, value, options, { blank } = {}) => h('select', { 'aria-label': label },
+    blank ? h('option', { value: '' }, blank) : null,
+    options.map(([v, l]) => h('option', { value: v, selected: String(value ?? '') === String(v) }, l)));
+  const people = state.team.map((u) => [u.id, u.display_name]);
 
-  // Which branch GitHub will link, and the name to give a new one.
-  const link = task ? links()[task.id] : null;
-  const pr = prSummary(link);
-  const nameHint = h('div', { class: 'note' });
-  const syncHint = () => {
-    const num = task?.number;
-    const suggestion = suggestedBranch({ number: num, title: title.value });
-    branch.placeholder = num ? suggestion : 'Found by the task number once saved';
-    nameHint.replaceChildren(num
-      ? h('span', {}, 'Leave empty to link any branch starting with ', h('code', {}, `${num}-`), '. Name a new one ',
-        h('code', {}, suggestion), ' ',
-        h('button', { type: 'button', class: 'linkish', onclick: () => attempt(async () => { await navigator.clipboard.writeText(suggestion); toast('Branch name copied'); }) }, 'Copy'))
-      : 'After saving, this task gets a number. A branch named starting with that number (like 17-short-name) links to it automatically.');
+  const title = h('input', { type: 'text', class: 'cp-name', value: t.title || '', placeholder: 'What needs doing? e.g. Show battery voltage on dashboard', maxlength: 120 });
+  const subsystem = sel('Subsystem', t.subsystem, subsystemOptions([t.subsystem]).map((n) => [n, n]), { blank: 'None' });
+  const workType = sel('Work type', t.work_type, state.software.workTypes.map((w) => [w.key, w.name]));
+  const stage = sel('Stage', t.stage, stages().map((s) => [s.key, s.name]));
+  const assigned = assigneePicker(assigneesOf(t), people);
+  const note = h('input', { type: 'text', value: t.note || '', maxlength: 120, placeholder: 'One line on the card, e.g. Blocked by: sensor mount' });
+  const description = h('textarea', { rows: 4, placeholder: 'Details, links, how to test it…' }, t.description || '');
+  const branch = h('input', { type: 'text', class: 'sw-mono-input', value: t.branch || '', placeholder: task ? branchSuggestion(task.number, task.title) : 'e.g. 17-battery-voltage', spellcheck: 'false', autocapitalize: 'off' });
+  const suggest = h('button', { type: 'button', class: 'btn small', title: 'Fill in a branch name from the number and title',
+    onclick: () => { branch.value = branchSuggestion(task?.number, title.value); branch.focus(); } }, 'Suggest');
+  const prNum = h('input', { type: 'text', inputmode: 'numeric', value: t.pr_number || '', placeholder: 'e.g. 12' });
+  const prState = sel('Pull request state', t.pr_state, state.software.prStates.map((p) => [p.key, p.name]), { blank: '—' });
+  const reviewer = assigneePicker(reviewersOf(t), people, { empty: 'Nobody yet', add: '+ Add reviewer', what: 'reviewer' });
+  // A PR's state and reviewers only mean something once it has a number.
+  const syncPr = () => {
+    prState.disabled = !prNum.value.trim();
+    reviewer.setDisabled(!prNum.value.trim());
   };
-  title.addEventListener('input', syncHint);
-  syncHint();
-
-  const gitInfo = task && state.github?.repo ? h('div', { class: 'full gh-modal' },
-    h('div', { class: 'gh-modal-title' }, 'GitHub'),
-    githubLines(task) || h('span', { class: 'note' }, 'No branch yet')) : null;
-
-  const body = h('div', { class: 'form' },
-    field('Title', title, 'full'),
-    field('Subsystem', subsystem),
-    field('Work type', type),
-    field('Stage', stage),
-    field('Assigned to', person),
-    field('Status note', note, 'full'),
-    field('Branch', branch, 'full'), h('div', { class: 'full' }, nameHint),
-    gitInfo,
-    field('Description', description, 'full'));
+  prNum.addEventListener('input', syncPr);
+  syncPr();
 
   const save = async () => {
-    if (!title.value.trim()) return title.focus();
-    const payload = {
-      title: title.value,
-      subsystem_id: subsystem.value ? Number(subsystem.value) : null,
-      work_type: type.value,
-      stage_id: stage.value ? Number(stage.value) : null,
-      assigned_to: person.value ? Number(person.value) : null,
-      status_note: note.value,
-      branch: branch.value,
-      description: description.value,
+    const body = {
+      title: title.value, subsystem: subsystem.value, work_type: workType.value, stage: stage.value,
+      assignees: assigned.value(), note: note.value, description: description.value,
+      branch: branch.value.trim(), pr_number: prNum.value.trim() || null,
+      pr_state: prState.value || null, reviewers: reviewer.value(),
     };
-    const saved = await attempt(() => (task ? api('PATCH', `/api/software-tasks/${task.id}`, payload) : api('POST', '/api/software-tasks', payload)),
-      task ? 'Saved' : null);
+    const saved = await attempt(() => (task ? api('PATCH', `/api/software-tasks/${task.id}`, body) : api('POST', '/api/software-tasks', body)),
+      task ? 'Saved' : 'Task added');
     if (!saved) return;
-    if (!task) toast(`Added #${saved.number}. Branch name: ${suggestedBranch(saved)}`);
+    if (!task && saved.id) markNew(`software-${saved.id}`);
     closeModal();
-    await refresh();
-    loadGithub(true);
+    refresh();
   };
-  const canDelete = task && (isMentor() || task.created_by === state.user.id);
-  openModal(task ? `#${task.number} ${task.title}` : 'New software task', body, [
-    canDelete ? h('button', { class: 'btn danger', onclick: async () => {
-      if (!confirm(`Delete #${task.number} "${task.title}"? This can't be undone.`)) return;
-      if (await attempt(() => api('DELETE', `/api/software-tasks/${task.id}`), 'Task deleted')) { closeModal(); refresh(); }
+  title.addEventListener('keydown', (e) => e.key === 'Enter' && save());
+
+  const fromRequest = task && state.featureRequests.find((r) => r.task_id === task.id);
+  // Same layout as the custom part window: the work on the left, the task's details in a sidebar on the right,
+  // so the whole window fits on a laptop screen without scrolling to reach Save.
+  title.classList.add('cp-name');
+  const group = (heading, ...fields) => h('section', { class: 'cp-group' }, h('h3', {}, heading), ...fields);
+  const body = h('div', { class: 'cp-layout sw-task-layout' },
+    h('div', { class: 'cp-main' },
+      field('Title', title, 'cp-name-field'),
+      field('Card note', note),
+      field('Description', description, 'cp-notes'),
+      fromRequest ? h('p', { class: 'note' }, `From the feature request "${fromRequest.title}", asked for by ${fromRequest.requested_by || 'someone'}.`) : null,
+      repo() ? null : h('p', { class: 'note' }, isMentor()
+        ? 'Add this project\'s repository in Settings → Software to make branches and pull requests clickable.'
+        : 'Branches and pull requests become links once a mentor adds the repository in Settings.')),
+    h('aside', { class: 'cp-side' },
+      group('Status',
+        field('Stage', stage),
+        field('Work type', workType),
+        field('Subsystem', subsystem)),
+      group('People',
+        h('div', { class: 'field assignee-field' }, h('span', {}, 'Assigned to'), assigned.el),
+        h('div', { class: 'field assignee-field' }, h('span', {}, 'Reviewer'), reviewer.el)),
+      group('Code',
+        field('Branch', h('div', { class: 'inline' }, branch, suggest)),
+        field('Pull request #', prNum),
+        field('PR state', prState))));
+  openModal(task ? `Task #${task.number}` : 'New task', body, [
+    task && canDelete(task) ? h('button', { class: 'btn danger', onclick: async () => {
+      if (!confirm(`Delete task #${task.number} "${task.title}"? You can undo this right after with Ctrl+Z (⌘Z on a Mac).`)) return;
+      const ok = await attempt(() => api('DELETE', `/api/software-tasks/${task.id}`), 'Task deleted');
+      if (!ok) return;
+      closeModal();
+      refresh();
     } }, 'Delete') : null,
-    h('div', { class: 'grow' }),
-    pr ? h('a', { class: 'btn', href: link.pr.url, target: '_blank', rel: 'noopener' }, `Open PR #${link.pr.number}`) : null,
+    h('span', { class: 'grow' }),
     h('button', { class: 'btn', onclick: closeModal }, 'Cancel'),
     h('button', { class: 'btn primary', onclick: save }, task ? 'Save' : 'Add task'),
-  ]);
-  title.focus();
+  ], 'part-dialog sw-task-dialog');
+  if (!task) title.focus();
 }
 
 // ---------------------------------------------------------------------------
-// My tasks, for a software project
+// My Tasks, Bugs and Feature Requests share one row: the title (with a line under it on a wide screen), columns
+// that line up under myTasksHead(), and a status pill. On a narrow screen the columns are hidden and `narrow` (a
+// one-line summary of the same things) shows under the title instead. Clicking anywhere on the row opens it, except
+// links (a branch or pull request on GitHub). The title is the row's button, for the keyboard.
+function pageRow({ anim, title, wide, narrow = [], cells = [], pill, onOpen }) {
+  const cell = (content) => h('span', { class: `mt-cell${content ? '' : ' none'}` }, content || '—');
+  return h('li', { class: 'mytask sw-mytask', 'data-anim': anim, onclick: (e) => { if (!e.target.closest('a, button')) onOpen(); } },
+    h('div', { class: 'mytask-main' },
+      h('div', { class: 'mytask-text' }, h('button', { type: 'button', class: 'linkish sw-mytask-title', onclick: onOpen }, title)),
+      h('div', { class: 'mytask-meta mt-narrow' }, narrow.filter(Boolean).map((part) => (typeof part === 'string' ? h('span', {}, part) : part))),
+      wide ? h('div', { class: 'mytask-meta mt-wide' }, h('span', {}, wide)) : null),
+    cells.map(cell),
+    h('span', { class: 'sw-cell-pill' }, pill));
+}
 
-export function renderMySoftwareTasks() {
-  loadGithub();
-  const stages = state.softwareStages;
-  const { open, done } = mySoftwareTasks(state.softwareTasks, stages, state.user.id);
-  const showDone = prefs.get('myTasksShowDone', false);
-  const toolbar = h('div', { class: 'toolbar' },
-    h('h2', { class: 'page-title' }, 'My tasks'),
-    h('div', { class: 'grow' }),
-    done.length ? h('label', { class: 'check-label' },
-      h('input', { type: 'checkbox', checked: showDone, onchange: (e) => { prefs.set('myTasksShowDone', e.target.checked); render(); } }),
-      'Show done') : null);
-  const row = (t) => {
-    const step = stageStep(t, stages);
-    const pr = prSummary(links()[t.id]);
-    return h('li', { class: 'mytask sw' },
-      h('div', { class: 'mytask-main' },
-        h('button', { type: 'button', class: 'linkish mytask-text', onclick: () => openSoftwareTaskModal(t) }, h('span', { class: 'knum' }, `#${t.number} `), t.title),
-        h('div', { class: 'mytask-meta' },
-          mechById(t.subsystem_id) ? h('span', {}, mechById(t.subsystem_id).name) : null,
-          h('span', {}, t.work_type),
-          h('span', {}, step.name),
-          t.status_note ? h('span', {}, t.status_note) : null)),
-      pr ? h('span', { class: `pr-pill pr-${pr.state}` }, `PR #${links()[t.id].pr.number} · ${pr.label}`) : null);
+// A heading with a count, then its rows. Nothing when there are no rows.
+function pageSection(title, items, row) {
+  if (!items?.length) return null;
+  return h('section', { class: 'mytasks-section' },
+    h('div', { class: 'mytasks-head' }, h('h3', {}, title), h('span', { class: 'meta' }, String(items.length))),
+    h('ul', { class: 'mytasks-list' }, items.map(row)));
+}
+
+const initialsOf = (name) => name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+
+// The people on a task: overlapping initials, then their names ("Maya Chen, Sam Patel +1"). "Unassigned" for nobody.
+function peopleChip(ids, className) {
+  const names = ids.map(personName).filter(Boolean);
+  if (!names.length) return h('span', { class: `${className} nobody` }, 'Unassigned');
+  return h('span', { class: `${className} sw-people`, title: names.join(', ') },
+    h('span', { class: 'avatar-stack' }, names.slice(0, 3).map((n) => h('span', { class: 'avatar' }, initialsOf(n)))),
+    h('span', { class: 'sw-people-names' }, peopleLabel(names)));
+}
+
+// Pick any number of people: each one is a chip you can remove, and the dropdown lists everyone not picked yet.
+// Used for assignees and for reviewers (where one is usual, so the empty dropdown simply reads "Nobody yet").
+function assigneePicker(initial, people, { empty = 'Unassigned. Add a person…', add: addLabel = '+ Add person', what = 'person' } = {}) {
+  let chosen = initial.filter((id) => people.some(([pid]) => pid === id));
+  let disabled = false;
+  const el = h('div', { class: 'assignee-picker' });
+  const draw = () => {
+    const left = people.filter(([id]) => !chosen.includes(id));
+    el.classList.toggle('disabled', disabled);
+    const add = h('select', { class: 'assignee-add', 'aria-label': `Add a ${what}`, disabled: disabled || !left.length,
+      onchange: (e) => { if (e.target.value) { chosen = [...chosen, Number(e.target.value)]; draw(); el.querySelector('.assignee-add')?.focus(); } } },
+      h('option', { value: '' }, left.length ? (chosen.length ? addLabel : empty) : 'Everyone is on it'),
+      left.map(([id, name]) => h('option', { value: id }, name)));
+    el.replaceChildren(
+      ...chosen.map((id) => {
+        const name = people.find(([pid]) => pid === id)?.[1] || 'Someone';
+        return h('span', { class: 'assignee-chip' }, h('span', { class: 'avatar' }, initialsOf(name)), name,
+          h('button', { type: 'button', class: 'assignee-remove', 'aria-label': `Remove ${name}`, disabled,
+            onclick: () => { chosen = chosen.filter((x) => x !== id); draw(); el.querySelector('.assignee-add')?.focus(); } }, '×'));
+      }),
+      add);
   };
-  if (!open.length && !done.length) {
-    return h('div', {}, toolbar, h('div', { class: 'empty' }, 'Nothing assigned to you yet. Open a task on the Board and pick yourself under "Assigned to".'));
+  draw();
+  return { el, value: () => [...chosen], setDisabled: (on) => { disabled = !!on; draw(); } };
+}
+
+function stagePill(stageKey) {
+  return h('span', { class: 'pill sw-stage-pill' }, h('span', { class: 'dot', style: { background: stageColor(stageKey) } }), nameOf(stages(), stageKey));
+}
+
+// Bugs, laid out like My Tasks: the numbers at the top, then open bugs grouped by where they are on the board
+// (furthest along first), and the fixed ones when "Show fixed" is on.
+const BUG_STAGE_ORDER = ['progress', 'review', 'testing', 'todo', 'backlog'];
+
+function bugRow(t) {
+  const people = assigneesOf(t);
+  return pageRow({
+    anim: `software-${t.id}`,
+    title: [h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title],
+    wide: t.note,
+    narrow: [t.subsystem, peopleLabel(people.map(personName)) || 'Unassigned', branchLink(t), t.note],
+    cells: [
+      t.subsystem,
+      people.length ? peopleChip(people, 'sw-person') : null,
+      branchLink(t),
+      t.pr_number ? h('span', { class: 'sw-code' }, prLink(t), prBadge(t)) : null,
+      shortDay(t.created_at),
+    ],
+    pill: stagePill(t.stage),
+    onOpen: () => openSoftwareTaskModal(t),
+  });
+}
+
+export function renderBugs() {
+  const { byStage, fixed, counts } = bugSections(state.softwareTasks);
+  const showFixed = prefs.get('swBugsShowFixed', false);
+  const toolbar = h('div', { class: 'toolbar' },
+    h('h2', { class: 'page-title' }, 'Bugs'),
+    h('div', { class: 'grow' }),
+    h('div', { class: 'toolbar-actions' },
+      fixed.length ? h('label', { class: 'check-label' },
+        h('input', { type: 'checkbox', checked: showFixed, onchange: (e) => { prefs.set('swBugsShowFixed', e.target.checked); render(); } }),
+        'Show fixed') : null,
+      h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openSoftwareTaskModal(null, { work_type: 'bug', stage: 'backlog' }) }, '+ Report bug')));
+  if (!counts.open && !counts.fixed) {
+    return h('div', { class: 'mytasks mytasks-bugs' }, toolbar, h('div', { class: 'empty' },
+      'No bugs reported. Click "+ Report bug" when something on the robot misbehaves; it goes into the Backlog on the software board.'));
   }
-  return h('div', { class: 'mytasks' }, toolbar,
-    h('div', { class: 'stats' }, stat('Open', open.length), stat('In review', open.filter((t) => /review/i.test(stageStep(t, stages).name)).length), stat('Done', done.length)),
-    open.length ? h('section', { class: 'mytasks-section' }, h('ul', { class: 'mytasks-list' }, open.map(row)))
-      : h('div', { class: 'empty' }, `All caught up: ${plural(done.length, 'task')} done.`),
-    showDone && done.length ? h('section', { class: 'mytasks-section' }, h('div', { class: 'mytasks-head' }, h('h3', {}, 'Done')),
-      h('ul', { class: 'mytasks-list' }, done.map(row))) : null);
+  const stats = h('div', { class: 'stats' },
+    stat('Open bugs', counts.open),
+    stat('Unassigned', counts.unassigned, counts.unassigned ? 'attn' : ''),
+    stat('Being fixed', counts.active),
+    stat('Fixed', counts.fixed));
+  return h('div', { class: 'mytasks mytasks-bugs' }, toolbar, stats,
+    counts.open ? null : h('div', { class: 'empty' }, `No open bugs: ${plural(counts.fixed, 'bug')} fixed.`),
+    counts.open || showFixed ? myTasksHead(['Bug', 'Subsystem', 'Assigned', 'Branch', 'Pull request', 'Reported', 'Stage']) : null,
+    BUG_STAGE_ORDER.map((key) => pageSection(nameOf(stages(), key), byStage[key], bugRow)),
+    showFixed ? pageSection('Fixed', fixed, bugRow) : null);
+}
+
+// Feature Requests, laid out like My Tasks: the numbers at the top, then requests grouped by status. Done and
+// Declined show when "Show closed" is on.
+function requestRow(r) {
+  const statuses = state.software.requestStatuses;
+  // The task a request turned into, if any: its number and where it is on the board.
+  const t = r.task_id && state.softwareTasks.find((x) => x.id === r.task_id);
+  const task = t ? h('span', { class: 'sw-linked' }, h('span', { class: 'sw-num' }, `#${t.number}`),
+    h('span', { class: 'dot', style: { background: stageColor(t.stage) } }), nameOf(stages(), t.stage)) : null;
+  return pageRow({
+    anim: `request-${r.id}`,
+    title: r.title,
+    wide: r.description ? String(r.description).split('\n')[0] : null,
+    narrow: [r.subsystem, `Requested by ${r.requested_by || 'someone'}`, t ? `Task #${t.number}` : null],
+    cells: [r.subsystem, r.requested_by, task, shortDay(r.created_at)],
+    pill: h('span', { class: `pill req-status ${r.status}` }, nameOf(statuses, r.status)),
+    onOpen: () => openFeatureRequestModal(r),
+  });
+}
+
+export function renderFeatureRequests() {
+  const statuses = state.software.requestStatuses;
+  const { byStatus, open, closed } = requestSections(state.featureRequests);
+  const showClosed = prefs.get('swRequestsShowClosed', false);
+  const toolbar = h('div', { class: 'toolbar' },
+    h('h2', { class: 'page-title' }, 'Feature Requests'),
+    h('div', { class: 'grow' }),
+    h('div', { class: 'toolbar-actions' },
+      closed ? h('label', { class: 'check-label' },
+        h('input', { type: 'checkbox', checked: showClosed, onchange: (e) => { prefs.set('swRequestsShowClosed', e.target.checked); render(); } }),
+        'Show closed') : null,
+      h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openFeatureRequestModal(null) }, '+ Request feature')));
+  if (!open && !closed) {
+    return h('div', { class: 'mytasks mytasks-requests' }, toolbar, h('div', { class: 'empty' },
+      'No feature requests yet. Anyone on the team (drive team, mentors, scouts) can ask the software team for something here.'));
+  }
+  const count = (key) => byStatus[key]?.length || 0;
+  const stats = h('div', { class: 'stats' },
+    stat('New', count('new'), count('new') ? 'attn' : ''),
+    stat('Under review', count('review')),
+    stat('Accepted', count('accepted')),
+    stat('Done', count('done')));
+  const sectionsFor = (keys) => keys.map((key) => pageSection(nameOf(statuses, key), byStatus[key], requestRow));
+  return h('div', { class: 'mytasks mytasks-requests' }, toolbar, stats,
+    open ? null : h('div', { class: 'empty' }, `Nothing waiting: ${plural(closed, 'request')} closed.`),
+    open || showClosed ? myTasksHead(['Request', 'Subsystem', 'Requested by', 'Task', 'Requested', 'Status']) : null,
+    sectionsFor(OPEN_REQUEST_STATUSES),
+    showClosed ? sectionsFor(CLOSED_REQUEST_STATUSES) : null);
+}
+
+export function openFeatureRequestModal(request) {
+  const r = request || {};
+  const mentor = isMentor();
+  const editable = !request || mentor || request.created_by === state.user.id;
+  const title = h('input', { type: 'text', value: r.title || '', maxlength: 120, disabled: !editable, placeholder: 'e.g. Auto selector on the dashboard' });
+  const subsystem = h('select', { 'aria-label': 'Subsystem', disabled: !editable }, h('option', { value: '' }, 'None'),
+    subsystemOptions([r.subsystem]).map((n) => h('option', { value: n, selected: r.subsystem === n }, n)));
+  const requestedBy = h('input', { type: 'text', value: r.requested_by || state.user.display_name, maxlength: 60, disabled: !editable, placeholder: 'A person or group, e.g. Drive team' });
+  const description = h('textarea', { rows: 5, disabled: !editable, placeholder: 'What should it do, and why would it help?' }, r.description || '');
+  const status = h('select', { 'aria-label': 'Status', disabled: !mentor },
+    state.software.requestStatuses.map((s) => h('option', { value: s.key, selected: (r.status || 'new') === s.key }, s.name)));
+  const task = r.task_id ? state.softwareTasks.find((t) => t.id === r.task_id) : null;
+
+  const save = async () => {
+    const body = { title: title.value, subsystem: subsystem.value, requested_by: requestedBy.value, description: description.value };
+    if (mentor) body.status = status.value;
+    const saved = await attempt(() => (request ? api('PATCH', `/api/feature-requests/${request.id}`, body) : api('POST', '/api/feature-requests', body)),
+      request ? 'Saved' : 'Request sent to the software team');
+    if (!saved) return;
+    if (!request && saved.id) markNew(`request-${saved.id}`);
+    closeModal();
+    refresh();
+  };
+
+  openModal(request ? 'Feature request' : 'Request a feature', h('div', { class: 'form' },
+    field('Title', title, 'full'),
+    field('Subsystem', subsystem), field('Requested by', requestedBy),
+    field('Description', description, 'full'),
+    request ? field('Status', status) : null,
+    request && !mentor ? h('p', { class: 'note' }, 'Mentors set the status.') : null,
+    task ? h('p', { class: 'full note' }, 'On the software board as ',
+      h('button', { type: 'button', class: 'linkish', onclick: () => openSoftwareTaskModal(task) }, `#${task.number} ${task.title}`),
+      ` (${nameOf(stages(), task.stage)}).`) : null), [
+    request && canDelete(request) ? h('button', { class: 'btn danger', onclick: async () => {
+      if (!confirm(`Delete the request "${request.title}"? You can undo this right after with Ctrl+Z (⌘Z on a Mac).`)) return;
+      const ok = await attempt(() => api('DELETE', `/api/feature-requests/${request.id}`), 'Request deleted');
+      if (!ok) return;
+      closeModal();
+      refresh();
+    } }, 'Delete') : null,
+    h('span', { class: 'grow' }),
+    request && mentor && !task ? h('button', { class: 'btn', title: 'Accept it and add a Feature task to the Backlog', onclick: async () => {
+      const made = await attempt(() => api('POST', `/api/feature-requests/${request.id}/task`));
+      if (!made) return;
+      closeModal();
+      toast(`Accepted: task #${made.task.number} is in the Backlog`);
+      refresh();
+    } }, 'Add to board') : null,
+    h('button', { class: 'btn', onclick: closeModal }, editable ? 'Cancel' : 'Close'),
+    editable ? h('button', { class: 'btn primary', onclick: save }, request ? 'Save' : 'Send request') : null,
+  ], 'narrow wide-form');
+  if (!request) title.focus();
+}
+
+// ---------------------------------------------------------------------------
+// My tasks (software side)
+
+const MY_STAGE_ORDER = [
+  ['progress', 'Working on'],
+  ['review', 'In code review'],
+  ['testing', 'Robot testing'],
+  ['todo', 'Up next'],
+  ['backlog', 'Backlog'],
+];
+
+// One task. Wide screens: subsystem, type, branch and pull request in columns, with the card's note under the title.
+function myRow(t) {
+  return pageRow({
+    anim: `software-${t.id}`,
+    title: [h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title],
+    wide: t.note,
+    narrow: [t.subsystem, nameOf(state.software.workTypes, t.work_type), branchLink(t), prLink(t, `PR #${t.pr_number}`), t.note],
+    cells: [
+      t.subsystem,
+      nameOf(state.software.workTypes, t.work_type),
+      branchLink(t),
+      t.pr_number ? h('span', { class: 'sw-code' }, prLink(t), prBadge(t)) : null,
+    ],
+    pill: stagePill(t.stage),
+    onOpen: () => openSoftwareTaskModal(t),
+  });
+}
+
+const mySection = (title, rows) => pageSection(title, rows, myRow);
+
+export function renderSoftwareMyTasks() {
+  const mine = softwareMyTasks(state.softwareTasks, state.user.id);
+  const showDone = prefs.get('swMyTasksShowDone', false);
+  const open = Object.values(mine.byStage).reduce((n, list) => n + list.length, 0);
+  const toolbar = h('div', { class: 'toolbar' },
+    h('h2', { class: 'page-title' }, 'My Tasks'),
+    h('div', { class: 'grow' }),
+    mine.done.length ? h('label', { class: 'check-label' },
+      h('input', { type: 'checkbox', checked: showDone, onchange: (e) => { prefs.set('swMyTasksShowDone', e.target.checked); render(); } }),
+      'Show done') : null);
+  const stats = h('div', { class: 'stats' },
+    stat('Working on', mine.byStage.progress?.length || 0),
+    stat('Reviews for you', mine.reviews.length, mine.reviews.length ? 'attn' : ''),
+    stat('Up next', (mine.byStage.todo?.length || 0) + (mine.byStage.backlog?.length || 0)),
+    stat('Done', mine.done.length));
+
+  if (!open && !mine.reviews.length && !mine.done.length) {
+    return h('div', { class: 'mytasks mytasks-sw' }, toolbar, h('div', { class: 'empty' },
+      'Nothing assigned to you on the software board yet. Open a task and add yourself under "Assigned to", or ask a mentor for a starter task.'));
+  }
+  return h('div', { class: 'mytasks mytasks-sw' }, toolbar, stats,
+    open || mine.reviews.length || showDone ? myTasksHead(['Task', 'Subsystem', 'Type', 'Branch', 'Pull request', 'Stage']) : null,
+    mySection('Reviews waiting on you', mine.reviews),
+    MY_STAGE_ORDER.map(([key, label]) => mySection(label, mine.byStage[key])),
+    showDone ? mySection('Done', mine.done) : null);
 }

@@ -6,7 +6,6 @@ import * as store from './data.js';
 import * as suppliers from './suppliers.js';
 import * as auth from './auth.js';
 import * as onshape from './onshape.js';
-import * as github from './github.js';
 import { createApp } from './app.js';
 import { createBackup } from './backup.js';
 import { isBuiltInSupplier } from './logic.js';
@@ -18,7 +17,6 @@ const { app, filesDir } = createApp({
   auth,
   suppliers,
   onshape,
-  github,
   createBackup,
   dataDir,
   setupCode: process.env.SETUP_CODE || '',

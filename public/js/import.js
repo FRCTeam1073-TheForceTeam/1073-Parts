@@ -1,7 +1,7 @@
 // Import an Onshape BOM (or any CSV with part numbers) and turn it into part requests.
 import {
   h, fill, api, money, plural, toast, state, supplierByKey, supplierName, inventoryFor,
-  openModal, closeModal, refresh, field,
+  openModal, closeModal, refresh, field, markNew,
 } from './core.js';
 
 // Minimal RFC 4180 CSV parser (quotes, escaped quotes, CRLF).
@@ -300,6 +300,7 @@ export function openImportModal() {
       const created = orders.length ? await api('POST', '/api/orders/bulk', { orders }) : [];
       const made = parts.length ? await api('POST', '/api/custom-parts/bulk', { parts }) : [];
       const pending = created.filter((o) => o.approval === 'pending').length;
+      markNew(...created.flatMap((o) => [`order-${o.id}`, `cots-${o.id}`]), ...made.map((p) => `custom-${p.id}`));
       closeModal();
       toast([
         created.length ? `${plural(created.length, 'part request')}${pending ? ` (${pending} awaiting approval)` : ''}` : null,

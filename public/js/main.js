@@ -1,7 +1,8 @@
 // Entry point: login / first-run setup, tabs, and boot.
 import {
   h, api, toast, prefs, state, ROLE_LABEL, registerView, refresh, render, field,
-  setUnauthorizedHandler, closeModal,
+  setUnauthorizedHandler, closeModal, brandName, menuButton, isFilterShortcut, isNewTaskShortcut, openOnSubgroup,
+  initials, setTabMoreOpen, newShortcutAction,
 } from './core.js';
 import { renderOrders } from './orders.js';
 import { renderInventory } from './inventory.js';
@@ -10,7 +11,8 @@ import { renderMyTasks } from './tasks.js';
 import { renderCarts } from './carts.js';
 import { renderBudget } from './budget.js';
 import { renderSettings } from './settings.js';
-import { renderBugs, renderFeatures } from './requests.js';
+import { renderSoftwareBoard, renderSoftwareMyTasks, renderBugs, renderFeatureRequests } from './software.js';
+import { installUndo } from './undo.js';
 
 registerView('orders', renderOrders);
 registerView('board', renderBoard);
@@ -19,8 +21,11 @@ registerView('inventory', renderInventory);
 registerView('carts', renderCarts);
 registerView('budget', renderBudget);
 registerView('settings', renderSettings);
+// The software side of a project: its own Board and My tasks, plus Bugs and Feature Requests.
+registerView('sw-board', renderSoftwareBoard);
+registerView('sw-tasks', renderSoftwareMyTasks);
 registerView('bugs', renderBugs);
-registerView('features', renderFeatures);
+registerView('requests', renderFeatureRequests);
 
 const topbar = document.querySelector('.topbar');
 const tabs = document.getElementById('tabs');
@@ -28,7 +33,7 @@ const userBox = document.getElementById('user-box');
 
 // The top-left name text node sits after the "1073" logo span.
 function setBrandName(name) {
-  topbar.querySelector('.brand').lastChild.textContent = ` ${name}`;
+  topbar.querySelector('.brand-name').textContent = name;
 }
 
 function showSignedOut() {
@@ -106,23 +111,66 @@ function showUser() {
     document.body.addEventListener('animationend', () => document.body.classList.remove('app-fade-in'), { once: true });
   }
   document.body.classList.remove('login-screen', 'fading');
-  setBrandName('Parts');
-  userBox.replaceChildren(
-    h('span', { class: 'user-name' }, state.user.display_name, h('span', { class: 'role-tag' }, ROLE_LABEL[state.user.role])),
-    h('button', { class: 'btn small', onclick: async () => {
+  setBrandName(brandName());
+  // Your name opens a small menu: account settings and sign out.
+  userBox.replaceChildren(menuButton([
+    h('span', { class: 'user-name' }, state.user.display_name, ' ', h('span', { class: 'role-tag' }, ROLE_LABEL[state.user.role])),
+    // Phones show your initials in place of your name.
+    h('span', { class: 'user-initials', 'aria-hidden': 'true' }, initials(state.user.display_name)),
+    h('span', { class: 'user-chev', 'aria-hidden': 'true' }),
+  ], [
+    { label: 'Account settings', onClick: () => {
+      prefs.set('settingsSection', 'account');
+      state.view = 'settings';
+      prefs.set('view', 'settings');
+      render();
+    } },
+    { label: 'Sign out', onClick: async () => {
       await api('POST', '/api/logout').catch(() => {});
       boot();
-    } }, 'Sign out'));
+    } },
+  // Its spoken name includes the name and role shown on it, so voice control can find it by them.
+  ], { className: 'user-btn', ariaLabel: `Account menu for ${state.user.display_name} ${ROLE_LABEL[state.user.role]}` }));
 }
 
 tabs.addEventListener('click', (e) => {
-  const view = e.target.closest('button')?.dataset.view;
+  const button = e.target.closest('button');
+  if (button?.classList.contains('tab-more')) return setTabMoreOpen(button.getAttribute('aria-expanded') !== 'true');
+  const view = button?.dataset.view;
   if (!view) return;
   state.view = view;
   prefs.set('view', view);
   render();
 });
 
+// The phone tab bar's More menu closes on a tap anywhere else, or Escape.
+document.addEventListener('click', (e) => { if (!e.target.closest('#tabs .tab-more, #tabs .tab-more-menu')) setTabMoreOpen(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setTabMoreOpen(false); });
+
+// "/" jumps to the page's filter box (the key is shown inside the box), unless you're typing or a window is open.
+document.addEventListener('keydown', (e) => {
+  if (!isFilterShortcut(e, { modalOpen: !!document.querySelector('#modal-root .backdrop:not(.closing)') })) return;
+  const box = document.querySelector('#view .filter-input');
+  if (!box) return;
+  e.preventDefault();
+  box.focus();
+  box.select();
+});
+
+// N, C or T creates something new on any page that has a create button or box (marked with NEW_SHORTCUT). It goes
+// through that button, so a new task or part picks up whatever you're filtered to.
+document.addEventListener('keydown', (e) => {
+  if (!state.user) return;
+  if (!isNewTaskShortcut(e, { modalOpen: !!document.querySelector('#modal-root .backdrop:not(.closing)') })) return;
+  const control = document.querySelector('#view [data-new-task]');
+  const action = newShortcutAction(control, { software: state.ui.workspace === 'software', view: state.view });
+  if (!action) return;
+  e.preventDefault();
+  if (action === 'click') control.click();
+  else control.focus();
+});
+
+installUndo();
 setUnauthorizedHandler(() => boot());
 
 async function boot() {
@@ -130,6 +178,7 @@ async function boot() {
     const auth = await fetch('/api/auth').then((r) => r.json());
     if (auth.setup) return showSetup(auth.setupNeedsCode);
     if (!auth.user) return showLogin();
+    openOnSubgroup(auth.user);
     await refresh();
     showUser();
   } catch (err) {

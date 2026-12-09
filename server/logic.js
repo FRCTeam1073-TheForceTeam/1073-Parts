@@ -231,49 +231,50 @@ function budgetCents(value) {
   return n;
 }
 
-// Project types: EM (electrical/mechanical: parts, orders, inventory, budget) and Software.
-export const PROJECT_TYPES = ['em', 'software'];
-
-function projectType(value) {
-  if (value == null || value === '') return 'em';
-  const type = String(value).toLowerCase();
-  if (!PROJECT_TYPES.includes(type)) throw new HttpError(400, 'Project type must be EM or Software');
-  return type;
-}
-
-// A new project from a request body: { name, budget_cents, type }. Type defaults to EM.
+// A new project from a request body: { name, budget_cents }.
 export function buildProjectData(body = {}) {
-  return { name: projectName(body.name), budget_cents: budgetCents(body.budget_cents), type: projectType(body.type) };
+  return { name: projectName(body.name), budget_cents: budgetCents(body.budget_cents) };
 }
 
-// Changes to a project: any of name, budget_cents, archived, type. Keys not in the body are left out.
+// The project's code repository: an http(s) link without a trailing slash, or null for none.
+function repoUrl(value) {
+  const raw = String(value ?? '').trim().replace(/\/+$/, '').replace(/\.git$/, '');
+  if (!raw) return null;
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new HttpError(400, 'Paste the repository link, like https://github.com/team/robot-code');
+  }
+  if (!['http:', 'https:'].includes(u.protocol)) throw new HttpError(400, 'The repository link must start with https://');
+  if (raw.length > 200) throw new HttpError(400, 'That repository link is too long');
+  return raw;
+}
+
+// Changes to a project: any of name, budget_cents, archived, repo_url. Keys not in the body are left out.
 export function buildProjectPatch(body = {}) {
   const out = {};
   if ('name' in body) out.name = projectName(body.name);
   if ('budget_cents' in body) out.budget_cents = budgetCents(body.budget_cents);
   if ('archived' in body) out.archived = body.archived ? 1 : 0;
-  if ('type' in body) out.type = projectType(body.type);
-  if ('github_repo' in body) out.github_repo = parseGithubRepo(body.github_repo);
-  if ('linked_project_id' in body) out.linked_project_id = optionalId(body.linked_project_id, 'Paired project');
+  if ('repo_url' in body) out.repo_url = repoUrl(body.repo_url);
   return out;
 }
 
 // Why a project can't be archived or deleted, or null when it can. `projects` is every project.
 // The team always keeps at least one project that isn't archived, and only an empty project can be deleted.
-export function projectChangeBlocked(projects, project, change, { orders = 0, parts = 0, tasks = 0, requests = 0 } = {}) {
+// software counts the project's software tasks and feature requests.
+export function projectChangeBlocked(projects, project, change, { orders = 0, parts = 0, software = 0 } = {}) {
   const othersActive = projects.some((p) => p.id !== project.id && !p.archived);
   if (change === 'archive' && !project.archived && !othersActive) return 'Keep at least one project open. Add the next one before archiving this.';
   if (change === 'delete') {
     if (projects.length <= 1) return 'The team needs at least one project.';
     if (!project.archived && !othersActive) return 'Keep at least one project open. Add the next one before deleting this.';
-    if (orders || parts || tasks || requests) {
-      const what = [
-        orders && `${orders} order${orders === 1 ? '' : 's'}`,
-        parts && `${parts} custom part${parts === 1 ? '' : 's'}`,
-        tasks && `${tasks} software task${tasks === 1 ? '' : 's'}`,
-        requests && `${requests} bug report${requests === 1 ? '' : 's'} or feature request${requests === 1 ? '' : 's'}`,
-      ].filter(Boolean).join(' and ');
-      return `This project still has ${what}. Archive it instead, or delete those first.`;
+    const count = (n, word) => n && `${n} ${word}${n === 1 ? '' : 's'}`;
+    const left = [count(orders, 'order'), count(parts, 'custom part'), count(software, 'software item')].filter(Boolean);
+    if (left.length) {
+      const list = left.length > 1 ? `${left.slice(0, -1).join(', ')} and ${left.at(-1)}` : left[0];
+      return `This project still has ${list}. Archive it instead, or delete those first.`;
     }
   }
   return null;
@@ -288,155 +289,214 @@ export function matchMechanism(mechanism, targetMechanisms) {
 }
 
 // ---------------------------------------------------------------------------
-// Software projects: GitHub repository, pairing, and the tasks on the software board
+// Software: tasks on the software board (with a git branch and pull request) and feature requests.
+// The stages and lists are fixed; the browser gets them from /api/meta.
 
-// "owner/name" from what someone typed: owner/name, a github.com link, or a clone URL. Empty means none.
-export function parseGithubRepo(value) {
-  const raw = String(value ?? '').trim();
-  if (!raw) return null;
-  const m = raw.match(/^(?:https?:\/\/)?(?:www\.)?(?:github\.com[/:]|git@github\.com:)?([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/);
-  if (!m || /^\.+$/.test(m[2])) throw new HttpError(400, 'Enter the repository as owner/name, e.g. FRCTeam1073-TheForceTeam/Robot2027');
-  return `${m[1]}/${m[2]}`;
+// The working stages run red to green, so color shows how close a task is to done. The Backlog stays grey: not started.
+export const SOFTWARE_STAGES = [
+  { key: 'backlog', name: 'Backlog', color: '#71717a' },
+  { key: 'todo', name: 'To-do', color: '#ef4444' },
+  { key: 'progress', name: 'In progress', color: '#f97316' },
+  { key: 'review', name: 'Code review', color: '#eab308' },
+  { key: 'testing', name: 'Robot testing', color: '#84cc16' },
+  { key: 'done', name: 'Done', color: '#22c55e' },
+];
+// Mentors can rename and recolor the software board's stages; which stages exist, and their order, stay fixed because
+// the workflow depends on them (tasks wait in Code review, and Done counts as finished).
+// Checks a change sent from Settings: { key: { name, color } } for known stages only. Returns the cleaned overrides.
+export function softwareStageOverrides(value) {
+  if (value == null || value === '') return {};
+  let raw = value;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { throw new HttpError(400, 'Stage changes must be a list of names and colors'); }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new HttpError(400, 'Stage changes must be a list of names and colors');
+  const out = {};
+  for (const [key, change] of Object.entries(raw)) {
+    const stage = SOFTWARE_STAGES.find((s) => s.key === key);
+    if (!stage) throw new HttpError(400, 'Unknown stage');
+    const name = String(change?.name ?? stage.name).trim();
+    if (!name) throw new HttpError(400, 'Every stage needs a name');
+    if (name.length > 30) throw new HttpError(400, 'Keep stage names to 30 characters');
+    const color = String(change?.color ?? stage.color).trim().toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(color)) throw new HttpError(400, 'Pick a color like #22c55e');
+    if (name !== stage.name || color !== stage.color) out[key] = { name, color };
+  }
+  return out;
 }
 
-// Whether a project can be paired with another for the board's Software / Mechanical switch. Returns why not, or null.
-// A software project pairs with an EM project (not itself, not another software project).
-export function pairingBlocked(project, other) {
-  if (!other) return 'That project does not exist.';
-  if (other.id === project.id) return 'A project cannot be paired with itself.';
-  if ((project.type || 'em') !== 'software') return 'Only a software project can be paired with an EM project.';
-  if ((other.type || 'em') !== 'em') return 'Pair a software project with an EM project.';
-  return null;
+// The stages the board shows: the built-in ones with any saved names and colors applied. A damaged saved value is
+// ignored rather than breaking the page.
+export function softwareStagesFrom(saved) {
+  let overrides = {};
+  try { overrides = softwareStageOverrides(saved); } catch { overrides = {}; }
+  return SOFTWARE_STAGES.map((s) => ({ ...s, ...overrides[s.key] }));
 }
 
-function optionalId(value, label) {
+// The branch pull requests merge into. Blank goes back to "main".
+export function mainBranchName(value) {
+  return branchName(value) || 'main';
+}
+
+// Settings sent from the Settings page, with the software ones checked and stored in their saved form.
+export function buildSettingsPatch(body) {
+  const out = { ...body };
+  if ('software_stages' in out) {
+    const overrides = softwareStageOverrides(out.software_stages);
+    out.software_stages = Object.keys(overrides).length ? JSON.stringify(overrides) : '';
+  }
+  if ('software_main_branch' in out) out.software_main_branch = mainBranchName(out.software_main_branch);
+  return out;
+}
+
+export const WORK_TYPES = [
+  { key: 'feature', name: 'Feature' },
+  { key: 'bug', name: 'Bug' },
+  { key: 'tuning', name: 'PID tuning' },
+  { key: 'refactor', name: 'Refactor' },
+  { key: 'testing', name: 'Testing' },
+  { key: 'docs', name: 'Docs' },
+];
+export const PR_STATES = [
+  { key: 'draft', name: 'Draft' },
+  { key: 'open', name: 'Open' },
+  { key: 'merged', name: 'Merged' },
+  { key: 'closed', name: 'Closed' },
+];
+export const REQUEST_STATUSES = [
+  { key: 'new', name: 'New' },
+  { key: 'review', name: 'Under review' },
+  { key: 'accepted', name: 'Accepted' },
+  { key: 'declined', name: 'Declined' },
+  { key: 'done', name: 'Done' },
+];
+export const SOFTWARE_TITLE_MAX = 120;
+
+const keysOf = (list) => list.map((x) => x.key);
+
+// Trimmed text, or null when blank. Longer than max is a 400 naming the field.
+function optionalText(value, max, label) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  if (text.length > max) throw new HttpError(400, `Keep the ${label} under ${max} characters`);
+  return text;
+}
+
+function titleText(value) {
+  const text = String(value ?? '').trim();
+  if (!text) throw new HttpError(400, 'A title is required');
+  if (text.length > SOFTWARE_TITLE_MAX) throw new HttpError(400, `Keep the title under ${SOFTWARE_TITLE_MAX} characters`);
+  return text;
+}
+
+// One of a fixed list's keys, or null when blank (if allowed). Anything else is a 400.
+function oneOf(value, list, message, { allowNull = true } = {}) {
+  if ((value == null || value === '') && allowNull) return null;
+  if (!keysOf(list).includes(value)) throw new HttpError(400, message);
+  return value;
+}
+
+// A git branch name: letters, numbers and . _ / - only, so it can go straight into a link.
+function branchName(value) {
+  const text = optionalText(value, 100, 'branch name');
+  if (text && !/^[A-Za-z0-9._/-]+$/.test(text)) throw new HttpError(400, 'Branch names can only use letters, numbers and . _ / -');
+  return text;
+}
+
+// The people on a software task, or its reviewers: a list of team member ids (empty for nobody), duplicates
+// dropped, at most SOFTWARE_ASSIGNEES_MAX. The older single `assigned_to` and `reviewer` arrive as one-item lists.
+export const SOFTWARE_ASSIGNEES_MAX = 8;
+const single = (value) => (value == null || value === '' ? [] : [value]);
+function personList(value, what = 'assignees') {
+  if (value == null) return [];
+  const label = what === 'reviewers' ? 'Reviewers' : 'Assignees';
+  if (!Array.isArray(value)) throw new HttpError(400, `${label} must be a list of team members`);
+  const ids = [...new Set(value.map(personId).filter((id) => id != null))];
+  if (ids.length > SOFTWARE_ASSIGNEES_MAX) {
+    throw new HttpError(400, what === 'reviewers' ? `Add at most ${SOFTWARE_ASSIGNEES_MAX} reviewers to one task` : `Assign at most ${SOFTWARE_ASSIGNEES_MAX} people to one task`);
+  }
+  return ids;
+}
+
+function prNumber(value) {
   if (value == null || value === '') return null;
-  const n = Number(value);
-  if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, `${label} is not valid`);
+  const n = Number(String(value).replace(/^#/, ''));
+  if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, 'The pull request number must be a whole number, like 12');
   return n;
 }
 
-export const WORK_TYPES = ['Feature', 'Bug', 'PID tuning', 'Refactor', 'Testing', 'Docs'];
-
-// The subsystems a new software project starts with: [name, color].
-export const DEFAULT_SUBSYSTEMS = [
-  ['Drivetrain', '#3b82f6'], ['Intake', '#22c55e'], ['Shooter', '#f97316'], ['Vision', '#8b5cf6'],
-  ['Autonomous', '#14b8a6'], ['Dashboard', '#eab308'], ['Controls', '#ec4899'],
-];
-export const SOFTWARE_TITLE_MAX = 120;
-export const SOFTWARE_NOTE_MAX = 80;
-
-function softwareTitle(value) {
-  const title = String(value ?? '').trim();
-  if (!title) throw new HttpError(400, 'Task title is required');
-  if (title.length > SOFTWARE_TITLE_MAX) throw new HttpError(400, `Keep a task title under ${SOFTWARE_TITLE_MAX} characters`);
-  return title;
+// The software task fields a request may set, validated. Keys not in the body are left out.
+function softwareFields(body) {
+  const out = {};
+  if ('title' in body) out.title = titleText(body.title);
+  if ('subsystem' in body) out.subsystem = optionalText(body.subsystem, 60, 'subsystem');
+  if ('work_type' in body) out.work_type = oneOf(body.work_type, WORK_TYPES, 'Unknown work type', { allowNull: false });
+  if ('stage' in body) out.stage = oneOf(body.stage, SOFTWARE_STAGES, 'Unknown stage', { allowNull: false });
+  if ('assignees' in body) out.assignees = personList(body.assignees);
+  else if ('assigned_to' in body) out.assignees = personList(single(body.assigned_to));
+  if ('reviewers' in body) out.reviewers = personList(body.reviewers, 'reviewers');
+  else if ('reviewer' in body) out.reviewers = personList(single(body.reviewer), 'reviewers');
+  if ('note' in body) out.note = optionalText(body.note, 120, 'card note');
+  if ('description' in body) out.description = optionalText(body.description, 4000, 'description');
+  if ('branch' in body) out.branch = branchName(body.branch);
+  if ('pr_number' in body) out.pr_number = prNumber(body.pr_number);
+  if ('pr_state' in body) out.pr_state = oneOf(body.pr_state, PR_STATES, 'Unknown pull request state');
+  return out;
 }
 
-function workType(value) {
-  if (value == null || value === '') return 'Feature';
-  const found = WORK_TYPES.find((t) => t.toLowerCase() === String(value).trim().toLowerCase());
-  if (!found) throw new HttpError(400, `Work type must be one of: ${WORK_TYPES.join(', ')}`);
-  return found;
-}
-
-function shortNote(value) {
-  const note = String(value ?? '').trim();
-  if (note.length > SOFTWARE_NOTE_MAX) throw new HttpError(400, `Keep the status note under ${SOFTWARE_NOTE_MAX} characters`);
-  return note || null;
-}
-
-// A git branch name typed by hand: no spaces or characters git refuses. Empty means "find it by task number".
-export function branchName(value) {
-  const name = String(value ?? '').trim();
-  if (!name) return null;
-  if (name.length > 200 || !/^[A-Za-z0-9._\/-]+$/.test(name) || /\.\.|^[/.-]|[/.]$|\/\/|\.lock$/.test(name)) {
-    throw new HttpError(400, 'That is not a valid branch name (letters, numbers, - _ . / only, no spaces)');
-  }
-  return name;
-}
-
-const SOFTWARE_TASK_RULES = {
-  title: softwareTitle,
-  subsystem_id: (v) => optionalId(v, 'Subsystem'),
-  work_type: workType,
-  stage_id: (v) => optionalId(v, 'Stage'), // null = Backlog
-  assigned_to: (v) => optionalId(v, 'Assignee'),
-  status_note: shortNote,
-  branch: branchName,
-  description: (v) => (String(v ?? '').trim().slice(0, 5000) || null),
-};
-
-// A new software task from a request body. Anything not sent gets its default.
+// A new software task from a request body. Starts in To-do as a Feature unless told otherwise.
+// A pull request number with no state counts as open; with no number, the PR state and reviewers are cleared.
 export function buildSoftwareTaskData(body = {}) {
+  const data = { work_type: 'feature', stage: 'todo', ...softwareFields(body) };
+  if (!data.title) throw new HttpError(400, 'A title is required');
+  if (data.pr_number && !data.pr_state) data.pr_state = 'open';
+  if (!data.pr_number) Object.assign(data, { pr_state: null, reviewers: [] });
+  return data;
+}
+
+// Changes to a software task. Clearing the PR number clears its state and reviewers too;
+// adding a number to a task that had none (and no state given) marks the PR open.
+export function buildSoftwareTaskPatch(task, body = {}) {
+  const data = softwareFields(body);
+  if ('pr_number' in data) {
+    if (!data.pr_number) Object.assign(data, { pr_state: null, reviewers: [] });
+    else if (!task.pr_number && !data.pr_state) data.pr_state = 'open';
+  }
+  return data;
+}
+
+// Mentors and whoever added it can delete a software task or a feature request.
+export function canDeleteSoftwareItem(user, item) {
+  return isAtLeast(user, 'mentor') || item.created_by === user.id;
+}
+
+function requestFields(body) {
   const out = {};
-  for (const [key, rule] of Object.entries(SOFTWARE_TASK_RULES)) out[key] = rule(body[key]);
+  if ('title' in body) out.title = titleText(body.title);
+  if ('subsystem' in body) out.subsystem = optionalText(body.subsystem, 60, 'subsystem');
+  if ('requested_by' in body) out.requested_by = optionalText(body.requested_by, 60, 'requested by');
+  if ('description' in body) out.description = optionalText(body.description, 4000, 'description');
+  if ('status' in body) out.status = oneOf(body.status, REQUEST_STATUSES, 'Unknown status', { allowNull: false });
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// Bug reports and feature requests
-
-export const REQUEST_KINDS = ['bug', 'feature'];
-export const BUG_SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
-// The statuses each kind moves through. The last two of each are closed.
-export const REQUEST_STATUSES = {
-  bug: ['New', 'Confirmed', 'Fixed', "Won't fix"],
-  feature: ['New', 'Under review', 'Accepted', 'Done', 'Declined'],
-};
-const CLOSED_STATUSES = { bug: ['Fixed', "Won't fix"], feature: ['Done', 'Declined'] };
-export const requestIsOpen = (r) => !CLOSED_STATUSES[r.kind]?.includes(r.status);
-// The status a request gets when it is turned into a task on the board.
-export const ACCEPTED_STATUS = { bug: 'Confirmed', feature: 'Accepted' };
-
-function pickFrom(list, value, label, fallback) {
-  if (value == null || value === '') return fallback;
-  const found = list.find((x) => x.toLowerCase() === String(value).trim().toLowerCase());
-  if (!found) throw new HttpError(400, `${label} must be one of: ${list.join(', ')}`);
-  return found;
+// A new feature request. Anyone can make one; only mentors pick its status (everyone else's start as New).
+// "Requested by" defaults to the person making it.
+export function buildFeatureRequestData(user, body = {}) {
+  const data = requestFields(body);
+  if (!data.title) throw new HttpError(400, 'A title is required');
+  if (!isAtLeast(user, 'mentor') || !data.status) data.status = 'new';
+  if (!data.requested_by) data.requested_by = user.display_name;
+  return data;
 }
 
-const requestRules = (kind) => ({
-  title: (v) => {
-    const title = String(v ?? '').trim();
-    if (!title) throw new HttpError(400, kind === 'bug' ? 'Say what the bug is' : 'Say what the feature is');
-    if (title.length > SOFTWARE_TITLE_MAX) throw new HttpError(400, `Keep the title under ${SOFTWARE_TITLE_MAX} characters`);
-    return title;
-  },
-  description: (v) => (String(v ?? '').trim().slice(0, 5000) || null),
-  subsystem_id: (v) => optionalId(v, 'Subsystem'),
-  severity: (v) => (kind === 'bug' ? pickFrom(BUG_SEVERITIES, v, 'Severity', 'Medium') : null),
-  status: (v) => pickFrom(REQUEST_STATUSES[kind], v, 'Status', 'New'),
-  requester: (v) => {
-    const who = String(v ?? '').trim();
-    if (who.length > 60) throw new HttpError(400, 'Keep who asked under 60 characters');
-    return who || null;
-  },
-});
-
-export function requestKind(value) {
-  const kind = String(value ?? '').trim().toLowerCase();
-  if (!REQUEST_KINDS.includes(kind)) throw new HttpError(400, 'Choose a bug report or a feature request');
-  return kind;
-}
-
-// A new bug report or feature request. Anything not sent gets its default.
-export function buildRequestData(kind, body = {}) {
-  const out = { kind };
-  for (const [key, rule] of Object.entries(requestRules(kind))) out[key] = rule(body[key]);
-  return out;
-}
-
-// Changes to one: only the keys sent. The kind can't change.
-export function buildRequestPatch(kind, body = {}) {
-  const out = {};
-  for (const [key, rule] of Object.entries(requestRules(kind))) if (key in body) out[key] = rule(body[key]);
-  return out;
-}
-
-// Changes to a software task: only the keys sent.
-export function buildSoftwareTaskPatch(body = {}) {
-  const out = {};
-  for (const [key, rule] of Object.entries(SOFTWARE_TASK_RULES)) if (key in body) out[key] = rule(body[key]);
-  return out;
+// Changes to a feature request. Mentors can change anything; the person who made it can edit the words
+// but not the status; anyone else gets a 403.
+export function buildFeatureRequestPatch(user, request, body = {}) {
+  const mentor = isAtLeast(user, 'mentor');
+  if (!mentor && request.created_by !== user.id) throw new HttpError(403, 'Only mentors or the person who made this request can change it.');
+  if (!mentor && 'status' in body && body.status !== request.status) throw new HttpError(403, "Only mentors can change a request's status.");
+  const data = requestFields(body);
+  if (!mentor) delete data.status;
+  return data;
 }

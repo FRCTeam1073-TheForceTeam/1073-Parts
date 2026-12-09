@@ -5,10 +5,10 @@ export const DEFAULT_PROJECT = { id: 1, name: '2026 Robot', budget_cents: null, 
 
 export function makeFakeStore({
   settings = {}, users = [], orders = [], mechanisms = [], inventory = [], columns = [], customParts = [], tasks = [],
-  projects = [DEFAULT_PROJECT], softwareStages = [], softwareTasks = [], softwareRequests = [],
+  projects = [DEFAULT_PROJECT], softwareTasks = [], featureRequests = [],
 } = {}) {
   const s = {
-    projects: projects.map((p) => ({ archived: 0, budget_cents: null, type: 'em', ...p })),
+    projects: projects.map((p) => ({ archived: 0, budget_cents: null, ...p })),
     settings: { require_approval: '0', approval_threshold_cents: '0', processes: '', ...settings },
     users: users.map((u) => ({ disabled: 0, ...u })),
     orders: orders.map((o) => ({ ...o })),
@@ -18,9 +18,8 @@ export function makeFakeStore({
     customParts: customParts.map((p) => ({ ...p })),
     partFiles: [],
     tasks: tasks.map((t) => ({ done: 0, ...t })),
-    softwareStages: softwareStages.map((x) => ({ ...x })),
-    softwareTasks: softwareTasks.map((t) => ({ stage_id: null, sort: 0, ...t })),
-    softwareRequests: softwareRequests.map((r) => ({ status: 'New', task_id: null, ...r })),
+    softwareTasks: softwareTasks.map((t) => ({ sort: 0, assignees: [], reviewers: [], ...t })),
+    featureRequests: featureRequests.map((r) => ({ status: 'new', ...r })),
     calls: [],
     lastId: 500,
   };
@@ -39,6 +38,7 @@ export function makeFakeStore({
     getSettings: () => ({ ...s.settings }),
     saveSettings: (body) => {
       Object.assign(s.settings, body);
+      record('saveSettings', { ...body });
       return { ...s.settings };
     },
 
@@ -83,8 +83,7 @@ export function makeFakeStore({
     projectCounts: (id) => ({
       orders: s.orders.filter((o) => inProject(o, id)).length,
       parts: s.customParts.filter((p) => inProject(p, id)).length,
-      tasks: s.softwareTasks.filter((t) => inProject(t, id)).length,
-      requests: s.softwareRequests.filter((r) => inProject(r, id)).length,
+      software: s.softwareTasks.filter((t) => inProject(t, id)).length + s.featureRequests.filter((r) => inProject(r, id)).length,
     }),
     deleteProject: (id) => {
       s.mechanisms = s.mechanisms.filter((m) => !inProject(m, id));
@@ -161,77 +160,6 @@ export function makeFakeStore({
     },
 
     listBoardColumns: () => s.columns.slice(),
-
-    // Software board. softwareDoneSql returns a marker the tests can look for instead of SQL.
-    listSoftwareStages: () => s.softwareStages.slice().sort((a, b) => a.sort - b.sort || a.id - b.id),
-    nextSoftwareStageSort: () => Math.max(0, ...s.softwareStages.map((x) => x.sort)) + 1,
-    createSoftwareStage: (data) => {
-      const row = { id: nextId(), ...data };
-      s.softwareStages.push(row);
-      record('createSoftwareStage', data);
-      return row;
-    },
-    updateSoftwareStage: (id, data) => {
-      const row = byId(s.softwareStages, id);
-      if (row) Object.assign(row, data);
-      record('updateSoftwareStage', id, data);
-      return row;
-    },
-    deleteSoftwareStage: (id, fallbackId) => {
-      for (const t of s.softwareTasks) if (t.stage_id === Number(id)) t.stage_id = fallbackId;
-      s.softwareStages = s.softwareStages.filter((x) => x.id !== Number(id));
-      record('deleteSoftwareStage', id, fallbackId);
-    },
-    listSoftwareTasks: (projectId) => s.softwareTasks.filter((t) => inProject(t, projectId)).sort((a, b) => a.sort - b.sort || a.id - b.id),
-    getSoftwareTask: (id) => byId(s.softwareTasks, id),
-    insertSoftwareTask: (data) => {
-      const mine = s.softwareTasks.filter((t) => inProject(t, data.project_id));
-      const number = Math.max(0, ...mine.map((t) => t.number || 0)) + 1;
-      const sort = Math.max(0, ...mine.filter((t) => (t.stage_id ?? null) === (data.stage_id ?? null)).map((t) => t.sort)) + 1;
-      const row = { id: nextId(), ...data, number, sort };
-      s.softwareTasks.push(row);
-      record('insertSoftwareTask', data);
-      return row;
-    },
-    updateSoftwareTask: (id, data, extraSql = '') => {
-      const row = byId(s.softwareTasks, id);
-      if (row) Object.assign(row, data);
-      if (row && extraSql) row.lastExtra = extraSql;
-      record('updateSoftwareTask', id, data, extraSql);
-      return row;
-    },
-    deleteSoftwareTask: (id) => {
-      s.softwareTasks = s.softwareTasks.filter((t) => t.id !== Number(id));
-      record('deleteSoftwareTask', id);
-    },
-    softwareTasksInStage: (projectId, stageId, exceptId) => s.softwareTasks
-      .filter((t) => inProject(t, projectId) && (t.stage_id ?? null) === (stageId ?? null) && t.id !== Number(exceptId))
-      .sort((a, b) => a.sort - b.sort || a.id - b.id).map(({ id, sort }) => ({ id, sort })),
-    listSoftwareRequests: (projectId) => s.softwareRequests.filter((r) => inProject(r, projectId)),
-    getSoftwareRequest: (id) => byId(s.softwareRequests, id),
-    insertSoftwareRequest: (data) => {
-      const row = { id: nextId(), task_id: null, ...data };
-      s.softwareRequests.push(row);
-      record('insertSoftwareRequest', data);
-      return row;
-    },
-    updateSoftwareRequest: (id, data) => {
-      const row = byId(s.softwareRequests, id);
-      if (row) Object.assign(row, data);
-      record('updateSoftwareRequest', id, data);
-      return row;
-    },
-    deleteSoftwareRequest: (id) => {
-      s.softwareRequests = s.softwareRequests.filter((r) => r.id !== Number(id));
-      record('deleteSoftwareRequest', id);
-    },
-    finishRequestsForTask: (taskId) => {
-      for (const r of s.softwareRequests) {
-        if (r.task_id === Number(taskId) && !['Fixed', 'Done', "Won't fix", 'Declined'].includes(r.status)) r.status = r.kind === 'bug' ? 'Fixed' : 'Done';
-      }
-      record('finishRequestsForTask', taskId);
-    },
-    softwareDoneSql: (stageId) => `done(${stageId ?? 'backlog'})`,
     nextCardSort: (columnId, projectId) => {
       const sorts = s.customParts.filter((p) => p.column_id === Number(columnId) && inProject(p, projectId)).map((p) => p.sort);
       return sorts.length ? Math.max(...sorts) + 1 : 1;
@@ -289,6 +217,58 @@ export function makeFakeStore({
     deleteTask: (id) => {
       s.tasks = s.tasks.filter((t) => t.id !== Number(id));
       record('deleteTask', id);
+    },
+
+    listSoftwareTasks: (projectId) => s.softwareTasks.filter((t) => inProject(t, projectId)).sort((a, b) => a.sort - b.sort || a.id - b.id),
+    getSoftwareTask: (id) => byId(s.softwareTasks, id),
+    nextSoftwareNumber: (projectId) => Math.max(0, ...s.softwareTasks.filter((t) => inProject(t, projectId)).map((t) => t.number || 0)) + 1,
+    nextSoftwareSort: (projectId, stage) => Math.max(0, ...s.softwareTasks.filter((t) => inProject(t, projectId) && t.stage === stage).map((t) => t.sort)) + 1,
+    softwareTasksInStage: (projectId, stage, exceptId) => s.softwareTasks
+      .filter((t) => inProject(t, projectId) && t.stage === stage && t.id !== Number(exceptId))
+      .sort((a, b) => a.sort - b.sort || a.id - b.id),
+    insertSoftwareTask: (data) => {
+      const row = { id: nextId(), assignees: [], reviewers: [], ...data };
+      s.softwareTasks.push(row);
+      record('insertSoftwareTask', data);
+      return row;
+    },
+    updateSoftwareTask: (id, data, extra = '') => {
+      const t = byId(s.softwareTasks, id);
+      Object.assign(t, data);
+      record('updateSoftwareTask', Number(id), data, extra);
+      return t;
+    },
+    deleteSoftwareTask: (id) => {
+      s.softwareTasks = s.softwareTasks.filter((t) => t.id !== Number(id));
+      for (const r of s.featureRequests) if (r.task_id === Number(id)) r.task_id = null;
+      record('deleteSoftwareTask', Number(id));
+    },
+    setSoftwareAssignees: (id, userIds) => {
+      byId(s.softwareTasks, id).assignees = [...userIds];
+      record('setSoftwareAssignees', Number(id), [...userIds]);
+    },
+    setSoftwareReviewers: (id, userIds) => {
+      byId(s.softwareTasks, id).reviewers = [...userIds];
+      record('setSoftwareReviewers', Number(id), [...userIds]);
+    },
+    softwareStageTimestamps: (stage) => (stage === 'done' ? 'done_at = NOW' : 'done_at = NULL'),
+    listFeatureRequests: (projectId) => s.featureRequests.filter((r) => inProject(r, projectId)),
+    getFeatureRequest: (id) => byId(s.featureRequests, id),
+    insertFeatureRequest: (data) => {
+      const row = { id: nextId(), ...data };
+      s.featureRequests.push(row);
+      record('insertFeatureRequest', data);
+      return row;
+    },
+    updateFeatureRequest: (id, data) => {
+      const r = byId(s.featureRequests, id);
+      Object.assign(r, data);
+      record('updateFeatureRequest', Number(id), data);
+      return r;
+    },
+    deleteFeatureRequest: (id) => {
+      s.featureRequests = s.featureRequests.filter((r) => r.id !== Number(id));
+      record('deleteFeatureRequest', Number(id));
     },
 
     listVendors: () => [],

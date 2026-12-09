@@ -1,10 +1,9 @@
 // Orders tab: part requests grouped by mechanism / supplier / status.
 import {
-  h, api, money, lineTotal, plural, toast, attempt, prefs, state, STATUS_LABEL, PRIORITIES,
-  supplierByKey, supplierName, inventoryFor, stockPill, supplierPill, mechPill, isLowStock, openOrdersFor,
-  openModal, closeModal, refresh, render, seg, groupItems, rerenderKeepingFocus, stat, field,
-  isMentor, canEditOrder, approvalRequired, trackingLink, detectCarrier, CARRIER_NAMES, projectQuery,
-  canMoveBetweenProjects, openMoveToProject,
+  h, api, money, lineTotal, plural, toast, attempt, prefs, state, STATUS_LABEL, PRIORITIES, supplierByKey,
+  supplierName, inventoryFor, stockPill, supplierPill, mechPill, isLowStock, openOrdersFor, openModal, closeModal,
+  refresh, render, seg, groupItems, stat, field, isMentor, canEditOrder, approvalRequired, trackingLink,
+  detectCarrier, CARRIER_NAMES, projectQuery, canMoveBetweenProjects, openMoveToProject, menuButton, filterBox, NEW_SHORTCUT,
 } from './core.js';
 import { openItemModal } from './item-modal.js';
 import { generateCart } from './carts.js';
@@ -74,24 +73,29 @@ export function renderOrders() {
   if (!isMentor()) statusOptions.push(['mine', 'Mine']);
 
   const toolbar = h('div', { class: 'toolbar' },
-    h('input', { type: 'search', placeholder: 'Filter parts…', value: ui.orderQuery, oninput: (e) => { ui.orderQuery = e.target.value; rerenderKeepingFocus(e.target); } }),
     seg(statusOptions, ui.orderStatus, (v) => setUi('orderStatus', v)),
-    h('select', { onchange: (e) => setUi('orderSupplier', e.target.value, false) },
+    h('div', { class: 'toolbar-filters' },
+    h('select', { 'aria-label': 'Supplier filter', onchange: (e) => setUi('orderSupplier', e.target.value, false) },
       h('option', { value: '' }, 'All suppliers'),
       usedSuppliers.map((k) => h('option', { value: k, selected: ui.orderSupplier === k }, k === 'none' ? 'No supplier' : supplierName(k)))),
-    h('select', { onchange: (e) => setUi('orderMechanism', e.target.value, false) },
+    h('select', { 'aria-label': 'Mechanism filter', onchange: (e) => setUi('orderMechanism', e.target.value, false) },
       h('option', { value: '' }, 'All mechanisms'),
       state.mechanisms.map((m) => h('option', { value: String(m.id), selected: ui.orderMechanism === String(m.id) }, m.name)),
       h('option', { value: 'none', selected: ui.orderMechanism === 'none' }, 'Unassigned')),
-    h('div', { class: 'grow' }),
-    h('span', { class: 'label' }, 'Group'),
-    seg([['mechanism', 'Mechanism'], ['supplier', 'Supplier'], ['status', 'Status'], ['none', 'None']], ui.orderGroup, (v) => setUi('orderGroup', v)),
-    h('select', { title: 'Sort', onchange: (e) => setUi('orderSort', e.target.value) },
+    h('select', { 'aria-label': 'Group by', onchange: (e) => setUi('orderGroup', e.target.value) },
+      [['mechanism', 'By mechanism'], ['supplier', 'By supplier'], ['status', 'By status'], ['none', 'No grouping']].map(([v, l]) =>
+        h('option', { value: v, selected: ui.orderGroup === v }, l))),
+    h('select', { 'aria-label': 'Sort', onchange: (e) => setUi('orderSort', e.target.value) },
       [['newest', 'Newest'], ['name', 'Name'], ['priority', 'Priority'], ['total', 'Line total']].map(([v, l]) =>
-        h('option', { value: v, selected: ui.orderSort === v }, `Sort: ${l}`))),
-    h('a', { class: 'btn', href: `/api/orders.csv?${projectQuery()}` }, 'Export CSV'),
-    h('button', { class: 'btn', onclick: openImportModal }, 'Import BOM'),
-    h('button', { class: 'btn primary', onclick: () => openItemModal('order') }, '+ Add part'),
+        h('option', { value: v, selected: ui.orderSort === v }, `Sort: ${l}`)))),
+    // Less-used actions wait in a menu so the toolbar stays on one line; the actions stay together on the right.
+    h('div', { class: 'toolbar-actions' },
+      filterBox({ label: 'Search parts', value: ui.orderQuery, onInput: (v) => { ui.orderQuery = v; } }),
+      menuButton('More', [
+        { label: 'Import BOM…', onClick: openImportModal },
+        { label: 'Export CSV', href: `/api/orders.csv?${projectQuery()}` },
+      ], { ariaLabel: 'More order actions' }),
+      h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openItemModal('order') }, '+ Add part')),
   );
 
   const emptyByTab = {
@@ -154,7 +158,7 @@ function orderGroup(g) {
   );
 
   return h('section', { class: 'group' }, head,
-    h('table', {},
+    h('table', { class: 'stack-table order-table' },
       h('thead', {}, h('tr', {},
         h('th', { class: 'w-thumb' }), h('th', {}, 'Part'),
         h('th', { class: 'hide-sm w-sup' }, 'Supplier'), h('th', { class: 'hide-sm w-mech' }, 'Mechanism'),
@@ -193,9 +197,9 @@ function orderRow(o) {
       o.tracking_number ? ['Tracking ', trackingLink(o)] : null)
     : null;
 
-  return h('tr', { class: o.approval === 'rejected' ? 'rejected' : o.approval === 'pending' ? 'pending' : '' },
+  return h('tr', { class: o.approval === 'rejected' ? 'rejected' : o.approval === 'pending' ? 'pending' : '', 'data-anim': `order-${o.id}` },
     h('td', { class: 'thumb' }, o.image ? h('img', { src: o.image, alt: '', loading: 'lazy' }) : h('div', { class: 'thumb-ph' })),
-    h('td', {},
+    h('td', { class: 'st-main' },
       h('div', { class: 'part-name' }, o.url ? h('a', { href: o.url, target: '_blank', rel: 'noopener' }, o.name) : o.name),
       h('div', { class: 'part-sub' }, sub,
         o.priority && o.priority !== 'normal' ? [' ', h('span', { class: `pill prio-${o.priority}` }, o.priority)] : null),
@@ -203,11 +207,11 @@ function orderRow(o) {
       shipping),
     h('td', { class: 'hide-sm' }, supplierPill(o.supplier)),
     h('td', { class: 'hide-sm' }, mechPill(o.mechanism_id)),
-    h('td', { class: 'num' }, o.quantity),
+    h('td', { class: 'num st-qty' }, o.quantity),
     h('td', { class: 'num hide-sm hide-md' }, money(o.unit_price_cents)),
-    h('td', { class: 'num' }, o.unit_price_cents == null ? '—' : money(lineTotal(o))),
-    h('td', {}, stockPill(inventoryFor(o)) || h('span', { class: 'part-sub' }, '—')),
-    h('td', {}, approvalCell(o)),
+    h('td', { class: 'num st-total' }, o.unit_price_cents == null ? '—' : money(lineTotal(o))),
+    h('td', { class: 'st-inv' }, stockPill(inventoryFor(o)) || h('span', { class: 'part-sub' }, '—')),
+    h('td', { class: 'st-status' }, approvalCell(o)),
     h('td', { class: 'actions' },
       o.status !== 'arrived' && o.approval === 'approved'
         ? h('button', { class: 'btn small', title: 'Mark arrived and add to inventory', onclick: () => openReceiveModal(o) }, 'Receive') : null, ' ',
@@ -237,7 +241,7 @@ export function rejectRequest(o) {
 }
 
 async function deleteOrder(o) {
-  if (!confirm(`Delete "${o.name}"? This cannot be undone.`)) return;
+  if (!confirm(`Delete "${o.name}"? You can undo this right after with Ctrl+Z (⌘Z on a Mac).`)) return;
   const ok = await attempt(() => api('DELETE', `/api/orders/${o.id}`), 'Part removed');
   if (ok) refresh();
 }

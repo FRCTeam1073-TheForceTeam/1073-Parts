@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>1073 Parts</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232563eb'/><text x='16' y='22' font-size='14' font-family='Arial' font-weight='700' text-anchor='middle' fill='white'>1073</text></svg>">
   <!-- Inter, from Google Fonts. Without internet the app falls back to the system font. -->
@@ -25,18 +25,21 @@
 </head>
 <body>
   <header class="topbar signed-out">
-    <div class="brand"><span class="logo">1073</span> Parts</div>
+    <div class="brand brand-box" id="brand-box"><span class="logo">1073</span> <span class="brand-name">Parts</span></div>
     <div class="project-box" id="project-box"></div>
     <nav class="tabs" id="tabs">
-      <button data-view="board">Board</button>
-      <button data-view="tasks">My tasks</button>
-      <button data-view="bugs">Bugs</button>
-      <button data-view="features">Feature Requests</button>
-      <button data-view="orders">Orders</button>
-      <button data-view="inventory">Inventory</button>
-      <button data-view="carts">Carts</button>
-      <button data-view="budget">Budget</button>
-      <button data-view="settings">Settings</button>
+      <button data-view="board"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg><span class="tab-label">Board</span></button>
+      <button data-view="tasks"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.7 2.7L16.5 9.5"/></svg><span class="tab-label">My Tasks</span></button>
+      <button data-view="orders"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5 12 12l8.5-4.5M12 12v9"/></svg><span class="tab-label">Orders</span></button>
+      <button data-view="inventory"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/></svg><span class="tab-label">Inventory</span></button>
+      <button data-view="carts"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2.2l2.3 11.2a1.5 1.5 0 0 0 1.5 1.2h8.4a1.5 1.5 0 0 0 1.5-1.1L20.5 8H6"/><circle cx="9.5" cy="20" r="1.2"/><circle cx="17" cy="20" r="1.2"/></svg><span class="tab-label">Carts</span></button>
+      <button data-view="budget"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M14.8 9.2c-.5-1-1.6-1.6-2.8-1.6-1.6 0-2.8.9-2.8 2.2 0 3 5.6 1.6 5.6 4.5 0 1.3-1.2 2.2-2.8 2.2-1.3 0-2.4-.6-2.9-1.7M12 6v1.6M12 16.4V18"/></svg><span class="tab-label">Budget</span></button>
+      <button data-view="bugs" hidden><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7.5" y="7" width="9" height="13" rx="4.5"/><path d="M9.5 7.5V6a2.5 2.5 0 0 1 5 0v1.5M12 11v9M7.5 12H3.5M20.5 12h-4M7.8 16.5 4.5 19M16.2 16.5l3.3 2.5M7.8 9 5 6.5M16.2 9 19 6.5"/></svg><span class="tab-label">Bugs</span></button>
+      <button data-view="requests" hidden><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.2h5c0-.9.4-1.7 1.1-2.2A6 6 0 0 0 12 3z"/></svg><span class="tab-label"><span class="tab-long">Feature </span>Requests</span></button>
+      <button data-view="settings"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg><span class="tab-label">Settings</span></button>
+      <!-- Phones: tabs that don't fit the bottom bar go in this menu (filled in by render() in js/core.js). -->
+      <button type="button" class="tab-more" aria-haspopup="true" aria-expanded="false" hidden><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg><span class="tab-label">More</span></button>
+      <div class="tab-more-menu" role="menu" hidden></div>
     </nav>
     <div class="user-box" id="user-box"></div>
       </header>

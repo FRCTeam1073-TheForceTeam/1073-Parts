@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  hashPassword, verifyPassword, validatePassword, publicUser, isAtLeast, requireRole, requireUser,
+  hashPassword, verifyPassword, validatePassword, publicUser, isAtLeast, requireRole, requireUser, subgroupValue, SUBGROUPS,
   createLoginThrottle, ROLES,
 } from '../../server/auth-core.js';
 
@@ -45,7 +45,7 @@ describe('passwords', () => {
 describe('publicUser', () => {
   it('keeps the public fields and drops the password hash', () => {
     const out = publicUser({ id: 4, username: 'sam', display_name: 'Sam', role: 'student', disabled: 0, created_at: 'd', password_hash: 'secret' });
-    assert.deepEqual(out, { id: 4, username: 'sam', display_name: 'Sam', role: 'student', disabled: false, created_at: 'd' });
+    assert.deepEqual(out, { id: 4, username: 'sam', display_name: 'Sam', role: 'student', disabled: false, subgroup: null, created_at: 'd' });
   });
 
   it('turns the disabled flag into a boolean', () => {
@@ -143,5 +143,30 @@ describe('login throttle', () => {
     for (let i = 0; i < 10; i++) t.recordFailure('k');
     t.clear('k');
     assert.equal(t.throttled('k'), false);
+  });
+});
+
+describe('subgroups', () => {
+  it('includes the subgroup in the public account fields', () => {
+    assert.equal(publicUser({ id: 1, subgroup: 'software' }).subgroup, 'software');
+  });
+
+  it('offers Mechanical and Software', () => {
+    assert.deepEqual(SUBGROUPS, ['mechanical', 'software']);
+  });
+
+  it('accepts a known subgroup', () => {
+    assert.equal(subgroupValue('mechanical'), 'mechanical');
+    assert.equal(subgroupValue('software'), 'software');
+  });
+
+  it('treats an empty value as clearing the subgroup', () => {
+    assert.equal(subgroupValue(''), null);
+    assert.equal(subgroupValue(null), null);
+  });
+
+  it('rejects anything else', () => {
+    assert.equal(subgroupValue('electrical'), undefined);
+    assert.equal(subgroupValue(1), undefined);
   });
 });

@@ -18,7 +18,10 @@ test('the sign-in screen fits a phone', async ({ anonPage }) => {
 for (const tab of ['Board', 'Orders', 'Inventory', 'Carts', 'Budget', 'Settings']) {
   test(`the ${tab} tab fits a phone`, async ({ mentorPage }) => {
     await openTab(mentorPage, tab);
-    await expect(mentorPage.getByRole('navigation').getByRole('button', { name: new RegExp(`^${tab}`) })).toHaveClass(/active/);
+    // Tabs in the bottom bar show as selected themselves; ones in its More menu show on More.
+    const nav = mentorPage.getByRole('navigation');
+    const button = nav.getByRole('button', { name: new RegExp(`^${tab}`) });
+    await expect(await button.isVisible() ? button : nav.getByRole('button', { name: 'More' })).toHaveClass(/active/);
     await expectNoSidewaysScroll(mentorPage);
   });
 }
