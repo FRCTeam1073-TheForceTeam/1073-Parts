@@ -21,7 +21,7 @@ export const SUPPLIERS = [
   { key: 'swyft', name: 'Swyft Robotics', domain: 'swyftrobotics.com', platform: 'swyft', color: '#0ea5e9', skuPattern: /^SR-/i },
   { key: 'lastanvil', name: 'Last Anvil', domain: 'lastanvil.com', platform: 'shopify', color: '#f97316', skuPattern: /^\d{6}$/ },
   { key: 'sds', name: 'Swerve Drive Specialties', domain: 'www.swervedrivespecialties.com', platform: 'shopify', color: '#14b8a6' },
-  { key: 'vbeltguys', name: 'VBeltGuys', domain: 'www.vbeltguys.com', platform: 'shopify', color: '#84cc16' },
+  { key: 'vbeltguys', name: 'VBeltGuys', domain: 'www.vbeltguys.com', platform: 'shopify', color: '#84cc16', catalogIndex: false }, // ~10,000 products: too many to index
   { key: 'bbman', name: 'B&B Manufacturing', domain: 'www.bbman.com', platform: 'bigcommerce', color: '#64748b', searchHint: 'search by part number, e.g. 300-5M-15', skuPattern: /^\d+-\d+(M|MX|GT)-?\d+/i }, // belts/pulleys: 300-5M-15, 18-5M15-6FA3
   { key: 'mcmaster', name: 'McMaster-Carr', domain: 'www.mcmaster.com', platform: 'mcmaster', color: '#a3a3a3', skuPattern: /^\d{4,5}[A-Z]\d{1,4}$/i },
 ];
@@ -78,7 +78,7 @@ export async function fetchText(url, { retries = 2, cacheMs = CACHE_MS } = {}) {
       throw err;
     }
     const body = await res.text();
-    cache.set(url, { at: Date.now(), body });
+    if (cacheMs > 0) cache.set(url, { at: Date.now(), body });
     return body;
   }
 }
@@ -125,20 +125,157 @@ export function variantName(productTitle, variantTitle) {
   return `${productTitle} - ${variantTitle}`;
 }
 
-// Loose text match used when a store has no search endpoint.
-function matchesQuery(text, query) {
-  const hay = text.toLowerCase();
-  return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+// ---------------------------------------------------------------------------
+// Matching search words against product names. Store search boxes are unreliable for sized parts: WCP's
+// Shopify search never returns "90t x 9mm Wide Timing Belt (HTD 5mm)" however it is asked. So the app keeps
+// its own index of each store's catalog and requires every word of the query, with sizes matched exactly.
+
+const FILLER = new Set(['x', 'and', 'the', 'for', 'with', 'of', 'a', 'an', '-', '&', '+']);
+
+// Lowercased words of a title or query. "90 tooth"/"90 teeth" -> "90t", "9 mm" -> "9mm", 1/2" -> "1/2in",
+// "90tx9mm" -> "90t 9mm"; punctuation and filler words ("x", "and"...) are dropped.
+export function searchWords(text) {
+  return decode(String(text || '')).toLowerCase()
+    .replace(/(\d)\s*(?:tooth|teeth)\b/g, '$1t')
+    .replace(/(\d)\s*(?:"|''|”|inch(?:es)?\b)/g, '$1in')
+    .replace(/(\d)\s+(mm|in|t|cm|m)\b/g, '$1$2')
+    .replace(/(\d[a-z]*)x(\d)/g, '$1 $2')
+    .split(/[^a-z0-9./#-]+/)
+    .map((w) => w.replace(/^[.\-/#]+|[.\-/#]+$/g, ''))
+    .filter((w) => w && !FILLER.has(w));
+}
+
+const stem = (w) => (w.length > 3 && w.endsWith('s') && !/\d/.test(w) ? w.slice(0, -1) : w);
+
+// How well an indexed product matches the query words; 0 = it doesn't (every word must be found).
+// Words with a number must match a whole word ("90t" finds "90t", never "190t"); a bare number finds
+// a number with a unit ("90" finds "90t"). Other words match whole words, plurals, or the start of a word.
+export function matchScore(item, queryWords) {
+  if (!queryWords.length) return 0;
+  let score = 0;
+  for (const q of queryWords) {
+    if (/\d/.test(q)) {
+      if (item.skus.some((k) => k === q || k.endsWith(`-${q}`))) score += 6;
+      else if (item.titleWords.includes(q)) score += 4;
+      else if (/^\d+(\.\d+)?$/.test(q) && item.titleWords.some((w) => w.startsWith(q) && /^[a-z]/.test(w.slice(q.length)))) score += 2;
+      else if (item.extraWords.includes(q)) score += 1;
+      else return 0;
+    } else {
+      const sq = stem(q);
+      if (item.titleWords.some((w) => w === q || stem(w) === sq)) score += 3;
+      else if (q.length >= 2 && item.titleWords.some((w) => w.startsWith(q))) score += 2;
+      else if (item.extraWords.some((w) => w === q || stem(w) === sq || (q.length >= 3 && w.startsWith(q)))) score += 1;
+      else if (q.length >= 4 && [item.titleWords, item.extraWords, item.skus].some((ws) => ws.some((w) => w.includes(sq)))) score += 0.5;
+      else return 0;
+    }
+  }
+  // Among equal matches, names that are mostly the query come first, and in-stock beats sold out. Neither can
+  // push a match to 0 (every word scores at least 0.5).
+  return score + 1 / (1 + item.titleWords.length) - (item.available ? 0 : 0.25);
+}
+
+// The best matches from an index, as search results (without the matching fields).
+const asResult = ({ titleWords, extraWords, skus, ...result }) => result;
+
+// Every indexed product that matches, best first, with its score.
+function rankIndex(items, query) {
+  const words = searchWords(query);
+  return items
+    .map((item) => ({ item, score: matchScore(item, words) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title));
+}
+
+export function searchIndex(items, query, limit) {
+  return rankIndex(items, query).slice(0, limit).map(({ item }) => asResult(item));
+}
+
+// Combine catalog matches (ranked: [{ item, score }]) with the store's own search results (in its order).
+// A catalog match the store also ranks highly moves up, since the store knows which parts are popular
+// ("kraken" -> the motors before the stickers). Store results that miss a word of the search go last.
+export function mergeResults(ranked, suggested, limit) {
+  const storeRank = new Map(suggested.map((r, i) => [r.handle, i]));
+  const boosted = ranked.map(({ item, score }) => {
+    const i = storeRank.get(item.handle);
+    return { item, score: i == null ? score : score + 2 + Math.max(0, 10 - i) * 0.2 };
+  }).sort((a, b) => b.score - a.score);
+  const out = boosted.slice(0, limit).map(({ item }) => asResult(item));
+  const seen = new Set(ranked.map(({ item }) => item.handle));
+  for (const r of suggested) {
+    if (out.length >= limit) break;
+    if (!seen.has(r.handle)) { seen.add(r.handle); out.push(r); }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
 // Shopify
 
-async function shopifySearch(s, query, limit) {
-  if (s.searchMode === 'catalog') return shopifyCatalogSearch(s, query, limit);
+// One catalog product, slimmed down to what search and sizes need.
+export function indexItem(s, p) {
+  const title = decode(p.title);
+  const prices = (p.variants || []).map((v) => toCents(v.price)).filter((n) => n != null);
+  const variants = p.variants || [];
+  return {
+    supplier: s.key,
+    handle: p.handle,
+    productId: String(p.id),
+    title,
+    url: `https://${s.domain}/products/${p.handle}`,
+    image: p.images?.[0]?.src || null,
+    priceCents: prices.length ? Math.min(...prices) : null,
+    priceMaxCents: prices.length ? Math.max(...prices) : null,
+    available: variants.some((v) => v.available),
+    sku: variants.length === 1 ? variants[0].sku || null : null,
+    titleWords: searchWords(title),
+    skus: variants.map((v) => String(v.sku || '').toLowerCase()).filter(Boolean),
+    extraWords: searchWords([p.product_type, p.vendor, ...(Array.isArray(p.tags) ? p.tags : String(p.tags || '').split(',')),
+      ...variants.map((v) => v.title)].join(' ')),
+  };
+}
+
+// Each store's whole catalog (products.json, 250 a page), kept for an hour. A store with more pages than this
+// is cut off there; VBeltGuys opts out entirely (catalogIndex: false).
+const INDEX_MS = 60 * 60 * 1000;
+const INDEX_PAGES = 16;
+const INDEX_WAIT_MS = 10 * 1000;
+const indexes = new Map();
+
+export function catalogIndex(s) {
+  const hit = indexes.get(s.key);
+  if (hit && Date.now() - hit.at < INDEX_MS) return hit.promise;
+  const promise = (async () => {
+    const items = [];
+    for (let page = 1; page <= INDEX_PAGES; page++) {
+      const data = JSON.parse(await fetchText(`https://${s.domain}/products.json?limit=250&page=${page}`, { cacheMs: 0 }));
+      items.push(...(data.products || []).map((p) => indexItem(s, p)));
+      if ((data.products || []).length < 250) break;
+    }
+    return items;
+  })();
+  indexes.set(s.key, { at: Date.now(), promise });
+  promise.catch(() => indexes.delete(s.key)); // try again next time
+  return promise;
+}
+
+const usesIndex = (s) => s.platform === 'shopify' && s.catalogIndex !== false;
+
+// Load the catalog indexes in the background (at server start), so the first search doesn't wait.
+export function warmIndexes() {
+  for (const s of SUPPLIERS) if (usesIndex(s)) catalogIndex(s).catch(() => {});
+}
+
+// Wait for a catalog index, but not forever: a slow store falls back to its own search box.
+function indexWithin(s, ms = INDEX_WAIT_MS) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${s.domain} catalog is slow`)), ms); });
+  return Promise.race([catalogIndex(s), timeout]).finally(() => clearTimeout(timer));
+}
+
+async function shopifySuggest(s, query, limit) {
   const url =
     `https://${s.domain}/search/suggest.json?q=${encodeURIComponent(query)}` +
-    `&resources[type]=product&resources[limit]=${limit}&resources[options][unavailable_products]=last` +
+    `&resources[type]=product&resources[limit]=${Math.min(limit, 10)}&resources[options][unavailable_products]=last` +
     `&resources[options][fields]=title,product_type,variants.title,variants.sku,vendor`;
   const data = await fetchJson(url);
   const products = data?.resources?.results?.products ?? [];
@@ -155,35 +292,17 @@ async function shopifySearch(s, query, limit) {
   }));
 }
 
-async function shopifyCatalog(s) {
-  const all = [];
-  for (let page = 1; page <= 4; page++) {
-    const data = await fetchJson(`https://${s.domain}/products.json?limit=250&page=${page}`, { cacheMs: 60 * 60 * 1000 });
-    all.push(...data.products);
-    if (data.products.length < 250) break;
-  }
-  return all;
-}
-
-async function shopifyCatalogSearch(s, query, limit) {
-  const products = await shopifyCatalog(s);
-  return products
-    .filter((p) => matchesQuery(`${p.title} ${p.product_type} ${p.variants.map((v) => `${v.title} ${v.sku}`).join(' ')}`, query))
-    .slice(0, limit)
-    .map((p) => {
-      const prices = p.variants.map((v) => toCents(v.price)).filter((n) => n != null);
-      return {
-        supplier: s.key,
-        handle: p.handle,
-        productId: String(p.id),
-        title: decode(p.title),
-        url: `https://${s.domain}/products/${p.handle}`,
-        image: p.images?.[0]?.src || null,
-        priceCents: prices.length ? Math.min(...prices) : null,
-        priceMaxCents: prices.length ? Math.max(...prices) : null,
-        available: p.variants.some((v) => v.available),
-      };
-    });
+// Catalog matches (every word found) ranked with help from the store's own search, then whatever else the
+// store's search adds (it forgives typos).
+async function shopifySearch(s, query, limit) {
+  if (!usesIndex(s)) return shopifySuggest(s, query, limit);
+  if (s.searchMode === 'catalog') return searchIndex(await catalogIndex(s), query, limit);
+  const [fromIndex, fromStore] = await Promise.allSettled([
+    indexWithin(s).then((items) => rankIndex(items, query)),
+    shopifySuggest(s, query, 10),
+  ]);
+  if (fromIndex.status === 'rejected' && fromStore.status === 'rejected') throw fromStore.reason;
+  return mergeResults(fromIndex.status === 'fulfilled' ? fromIndex.value : [], fromStore.status === 'fulfilled' ? fromStore.value : [], limit);
 }
 
 // ---------------------------------------------------------------------------
@@ -496,7 +615,12 @@ async function swyftCatalog(s) {
 async function swyftSearch(s, query, limit) {
   const catalog = await swyftCatalog(s);
   return catalog
-    .filter((p) => matchesQuery(`${p.title} ${p.variants.map((v) => `${v.title || ''} ${v.sku || ''}`).join(' ')}`, query))
+    .filter((p) => matchScore({
+      titleWords: searchWords(p.title),
+      extraWords: searchWords(p.variants.map((v) => v.title || '').join(' ')),
+      skus: p.variants.map((v) => String(v.sku || '').toLowerCase()).filter(Boolean),
+      available: true,
+    }, searchWords(query)) > 0)
     .slice(0, limit)
     .map((p) => {
       const prices = p.variants.map((v) => v.priceCents).filter((n) => n != null);
@@ -593,24 +717,16 @@ async function shopifyRelated(s, productId) {
   return (data.products || []).map((p) => ({ handle: p.handle, title: decode(p.title), priceCents: typeof p.price === 'number' ? p.price : toCents(p.price) }));
 }
 
-export async function siblings(supplierKey, handle, title, productId) {
-  const s = getSupplier(supplierKey);
-  if (!s || !SEARCHABLE(s) || !title) return [];
+// The other sizes of a product among candidates ({ handle, title, priceCents, sku }): products whose names
+// differ from this one only in words containing numbers. Most families vary in one place ("85t", "90t", "95t"
+// x 9mm belt); when sizes vary in different places (tooth count vs. width) the place with the most sizes wins.
+export function sizeSiblings(handle, title, candidates) {
   const mine = titleTokens(title);
-  const numbered = mine.map((w, i) => (/\d/.test(w) ? i : -1)).filter((i) => i >= 0);
-  if (!numbered.length || mine.length - numbered.length < 2) return []; // nothing size-like to vary
-
-  // Search with one numbered token left out at a time (the size usually comes first), plus related products.
-  const queries = numbered.slice(0, 2).map((skip) => mine.filter((_, i) => i !== skip).slice(0, 9).join(' '));
-  const lookups = queries.map((q) => impl[s.platform].search(s, q, 10));
-  if (s.platform === 'shopify') lookups.push(shopifyRelated(s, productId));
-  const settled = await Promise.allSettled(lookups);
-  const seen = new Set();
-  const results = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).filter((r) => !seen.has(r.handle) && seen.add(r.handle));
-
+  const seen = new Set([handle]);
   const found = [];
-  for (const r of results) {
-    if (r.handle === handle) continue;
+  for (const r of candidates) {
+    if (!r?.title || seen.has(r.handle)) continue;
+    seen.add(r.handle);
     const theirs = titleTokens(r.title);
     if (theirs.length !== mine.length) continue;
     const positions = [];
@@ -621,19 +737,44 @@ export async function siblings(supplierKey, handle, title, productId) {
     if (!positions.length || positions.length > 2 || positions.includes(-1)) continue;
     found.push({ r, theirs, positions });
   }
-  // Prefer products that differ in exactly one number (same gear, other tooth count); fall back to two.
+  // Prefer products that differ in exactly one number (same belt, other tooth count); fall back to two.
   const single = found.filter((f) => f.positions.length === 1);
-  const picked = single.length ? single : found;
+  let picked = single.length ? single : found;
   if (!picked.length) return [];
+  const key = (f) => f.positions.join(',');
+  const counts = new Map();
+  for (const f of picked) counts.set(key(f), (counts.get(key(f)) || 0) + 1);
+  const best = [...counts].sort((a, b) => b[1] - a[1])[0][0];
+  picked = picked.filter((f) => key(f) === best);
 
   const labelAt = (tokens, positions) => positions.map((i) => tokens[i]).join(' ');
   const varying = picked[0].positions;
   const out = picked.map(({ r, theirs, positions }) => ({
-    handle: r.handle, title: r.title, label: labelAt(theirs, positions), priceCents: r.priceCents, sku: r.sku || null, current: false,
+    handle: r.handle, title: r.title, label: labelAt(theirs, positions), priceCents: r.priceCents ?? null, sku: r.sku || null, current: false,
   }));
   out.push({ handle, title, label: labelAt(mine, varying), priceCents: null, sku: null, current: true });
-
   return out.sort((a, b) => sizeValue(a.label) - sizeValue(b.label) || a.label.localeCompare(b.label));
+}
+
+export async function siblings(supplierKey, handle, title, productId) {
+  const s = getSupplier(supplierKey);
+  if (!s || !SEARCHABLE(s) || !title) return [];
+  const mine = titleTokens(title);
+  const numbered = mine.map((w, i) => (/\d/.test(w) ? i : -1)).filter((i) => i >= 0);
+  if (!numbered.length || mine.length - numbered.length < 2) return []; // nothing size-like to vary
+
+  // Shopify stores: the whole catalog, so every size shows up.
+  if (usesIndex(s)) {
+    try {
+      return sizeSiblings(handle, title, await indexWithin(s));
+    } catch { /* fall back to searching */ }
+  }
+  // Otherwise search with one numbered token left out at a time (the size usually comes first), plus related products.
+  const queries = numbered.slice(0, 2).map((skip) => mine.filter((_, i) => i !== skip).slice(0, 9).join(' '));
+  const lookups = queries.map((q) => impl[s.platform].search(s, q, 10));
+  if (s.platform === 'shopify') lookups.push(shopifyRelated(s, productId));
+  const settled = await Promise.allSettled(lookups);
+  return sizeSiblings(handle, title, settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])));
 }
 
 // Numeric value of a size label so variants sort by size: 1/4" < 1" < 1-1/2" < 2"; 20t < 40t.
@@ -779,5 +920,6 @@ export function buildCart(supplierKey, items) {
 
 // Forget cached supplier responses (used by tests so one case doesn't see another's fake responses).
 export function clearCache() {
+  indexes.clear();
   cache.clear();
 }

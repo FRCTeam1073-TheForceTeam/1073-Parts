@@ -21,6 +21,32 @@ export function choiceForQuery(groups, query) {
   return undefined;
 }
 
+// Sizes in a search or option name, normalized: "90 Tooth" / "90T" -> "90t", "9 mm" -> "9mm", 1/2" -> "1/2in".
+export function sizeWords(text) {
+  return String(text || '').toLowerCase()
+    .replace(/(\d)\s*(?:tooth|teeth)\b/g, '$1t')
+    .replace(/(\d)\s*(?:"|''|inch(?:es)?\b)/g, '$1in')
+    .replace(/(\d)\s+(mm|in|t|cm|m)\b/g, '$1$2')
+    .replace(/(\d[a-z]*)x(\d)/g, '$1 $2')
+    .split(/[^a-z0-9./-]+/)
+    .filter((w) => /\d/.test(w));
+}
+
+// For stores with normal options (Thrifty Bot belts: "90 Tooth - 450-5M-09"), the option a search asked for:
+// the one whose name has the most of the query's sizes ("90t", "9mm"). Undefined when none match.
+export function variantForQuery(variants, query) {
+  const want = sizeWords(query);
+  if (!want.length) return undefined;
+  let best;
+  let bestHits = 0;
+  for (const v of variants || []) {
+    const have = new Set(sizeWords(v.title));
+    const hits = want.filter((w) => have.has(w)).length;
+    if (hits > bestHits) { best = v; bestHits = hits; }
+  }
+  return best;
+}
+
 // The "Select all" / "Deselect all" supplier buttons: the suppliers each one leaves picked, and whether it
 // would change anything (it is dimmed when it wouldn't).
 export function bulkSupplierChoice(searchable, on) {
@@ -380,7 +406,7 @@ export function openItemModal(mode, existing = null, seed = null) {
     row?.classList.add('sel');
     try {
       const p = await api('GET', `/api/product?supplier=${encodeURIComponent(r.supplier)}&handle=${encodeURIComponent(r.handle)}`);
-      loadProduct(p);
+      loadProduct(p, variantForQuery(p.variants, q.value)?.id);
       if (!p.needsName) inputs.quantity.focus();
     } catch (err) {
       toast(`Couldn't load product: ${err.message}`, true);
