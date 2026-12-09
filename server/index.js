@@ -51,4 +51,6 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 app.listen(PORT, () => {
   console.log(`Parts tracker running at http://localhost:${PORT}`);
   if (auth.userCount() === 0) console.log('No accounts yet: open the site to create the first admin.');
+  // Load the supplier catalogs part search uses, so the first search doesn't have to wait for them.
+  suppliers.warmIndexes();
 });
