@@ -10,6 +10,18 @@
         "server/index.js"
       ],
       "port": 3000
+    },
+    {
+      "name": "taylor-main",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": [
+        "PORT=3001",
+        "DATA_DIR=/private/tmp/claude-501/s/719784829822/scratchpad/taylor-data",
+        "/opt/homebrew/bin/node",
+        "--disable-warning=ExperimentalWarning",
+        "/private/tmp/claude-501/s/719784829822/scratchpad/taylor/server/index.js"
+      ],
+      "port": 3001
     }
   ]
 }

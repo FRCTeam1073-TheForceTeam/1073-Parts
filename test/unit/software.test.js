@@ -8,7 +8,7 @@ import {
 } from '../../server/logic.js';
 import {
   stageStep, prSummary, softwareStats, filterSoftwareTasks, sortSoftwareTasks, repoLink, branchSuggestion,
-  softwareMyTasks, sortFeatureRequests, shortDay, assigneesOf, isAssigned, peopleLabel, reviewersOf, isReviewer,
+  softwareMyTasks, sortFeatureRequests, bugSections, requestSections, shortDay, assigneesOf, isAssigned, peopleLabel, reviewersOf, isReviewer,
 } from '../../public/js/software.js';
 import { startHarness } from './helpers/app-harness.js';
 
@@ -684,5 +684,62 @@ describe('no CI checks', () => {
 
   it('leaves a stored checks value out of the pull request line', () => {
     assert.equal(prSummary({ pr_number: 12, pr_state: 'open', checks: 'failing', reviewers: [3] }, { personName: () => 'Mo' }), 'Review: Mo');
+  });
+});
+
+describe('Bugs page sections', () => {
+  const bug = (number, stage, extra = {}) => ({ id: number, number, title: `Bug ${number}`, work_type: 'bug', stage, assignees: [], ...extra });
+
+  it('groups open bugs by stage, newest first', () => {
+    const { byStage } = bugSections([bug(1, 'todo'), bug(3, 'todo'), bug(2, 'progress')]);
+    assert.deepEqual(byStage.todo.map((t) => t.number), [3, 1]);
+    assert.deepEqual(byStage.progress.map((t) => t.number), [2]);
+  });
+
+  it('leaves out tasks that are not bugs', () => {
+    const { byStage, counts } = bugSections([bug(1, 'todo'), { ...bug(2, 'todo'), work_type: 'feature' }]);
+    assert.deepEqual(byStage.todo.map((t) => t.number), [1]);
+    assert.equal(counts.open, 1);
+  });
+
+  it('lists fixed bugs apart, most recently fixed first', () => {
+    const { byStage, fixed } = bugSections([
+      bug(1, 'done', { done_at: '2026-12-01 10:00:00' }),
+      bug(2, 'done', { done_at: '2026-12-05 10:00:00' }),
+      bug(3, 'review'),
+    ]);
+    assert.deepEqual(fixed.map((t) => t.number), [2, 1]);
+    assert.equal(byStage.done, undefined);
+  });
+
+  it('counts open, unassigned, being fixed and fixed bugs', () => {
+    const { counts } = bugSections([
+      bug(1, 'backlog'),
+      bug(2, 'progress', { assignees: [4] }),
+      bug(3, 'testing', { assignees: [4] }),
+      bug(4, 'done'),
+    ]);
+    assert.deepEqual(counts, { open: 3, unassigned: 1, active: 2, fixed: 1 });
+  });
+});
+
+describe('Feature Requests page sections', () => {
+  const req = (id, status, created_at = `2026-12-0${id} 09:00:00`) => ({ id, title: `Request ${id}`, status, created_at });
+
+  it('groups requests by status, newest first', () => {
+    const { byStatus } = requestSections([req(1, 'new'), req(3, 'new'), req(2, 'accepted')]);
+    assert.deepEqual(byStatus.new.map((r) => r.id), [3, 1]);
+    assert.deepEqual(byStatus.accepted.map((r) => r.id), [2]);
+  });
+
+  it('counts New, Under review and Accepted as open and Done and Declined as closed', () => {
+    const { open, closed } = requestSections([req(1, 'new'), req(2, 'review'), req(3, 'accepted'), req(4, 'done'), req(5, 'declined')]);
+    assert.equal(open, 3);
+    assert.equal(closed, 2);
+  });
+
+  it('breaks a tie in date by the newer request', () => {
+    const { byStatus } = requestSections([req(1, 'new', '2026-12-01'), req(2, 'new', '2026-12-01')]);
+    assert.deepEqual(byStatus.new.map((r) => r.id), [2, 1]);
   });
 });

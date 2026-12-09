@@ -134,6 +134,37 @@ export function softwareMyTasks(tasks, userId) {
   };
 }
 
+// The Bugs page: open bugs grouped by board stage (newest first in each), the fixed ones (most recently fixed first),
+// and the counts for the numbers at the top.
+export function bugSections(tasks) {
+  const bugs = tasks.filter((t) => t.work_type === 'bug').sort((a, b) => b.number - a.number);
+  const open = bugs.filter((t) => t.stage !== 'done');
+  const byStage = {};
+  for (const t of open) (byStage[t.stage] ||= []).push(t);
+  return {
+    byStage,
+    fixed: bugs.filter((t) => t.stage === 'done').sort((a, b) => String(b.done_at || '').localeCompare(String(a.done_at || '')) || b.number - a.number),
+    counts: {
+      open: open.length,
+      unassigned: open.filter((t) => !assigneesOf(t).length).length,
+      active: open.filter((t) => ['progress', 'review', 'testing'].includes(t.stage)).length,
+      fixed: bugs.length - open.length,
+    },
+  };
+}
+
+// The Feature Requests page: requests by status, newest first in each. New, Under review and Accepted are still
+// open; Done and Declined are closed.
+export const OPEN_REQUEST_STATUSES = ['new', 'review', 'accepted'];
+export const CLOSED_REQUEST_STATUSES = ['done', 'declined'];
+export function requestSections(requests) {
+  const byStatus = {};
+  const newest = (a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || b.id - a.id;
+  for (const r of requests.slice().sort(newest)) (byStatus[r.status] ||= []).push(r);
+  const count = (keys) => keys.reduce((n, k) => n + (byStatus[k]?.length || 0), 0);
+  return { byStatus, open: count(OPEN_REQUEST_STATUSES), closed: count(CLOSED_REQUEST_STATUSES) };
+}
+
 // Feature requests in the order they need attention: New, Under review, Accepted, Done, Declined; newest first within each.
 export function sortFeatureRequests(requests, statuses) {
   const order = ['new', 'review', 'accepted', 'done', 'declined'].filter((k) => statuses.some((s) => s.key === k));
@@ -428,25 +459,27 @@ export function openSoftwareTaskModal(task, defaults = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// List pages (Bugs, Feature Requests) share one row style: title, a line of details, a status pill, a chevron.
-
-// One clickable row. On a wide screen `cells` line up in columns under listHead(); on a narrow one they're hidden
-// and `sub` (a one-line summary of the same things) shows under the title instead. `detail` is an extra line that
-// only shows when the columns do (the summary already says the rest).
-function listRow({ anim, title, sub, detail, cells = [], pill, onOpen }) {
-  return h('button', { type: 'button', class: 'sw-row', 'data-anim': anim, onclick: onOpen },
-    h('span', { class: 'sw-row-main' }, h('span', { class: 'sw-row-title' }, title),
-      sub ? h('span', { class: 'sw-row-sub sw-narrow' }, sub) : null,
-      detail ? h('span', { class: 'sw-row-sub sw-wide' }, detail) : null),
-    cells.map((c) => h('span', { class: `sw-cell${c ? '' : ' none'}` }, c || '—')),
-    h('span', { class: 'sw-cell-pill' }, pill),
-    h('span', { class: 'sw-chev', 'aria-hidden': 'true' }, '›'));
+// My Tasks, Bugs and Feature Requests share one row: the title (with a line under it on a wide screen), columns
+// that line up under myTasksHead(), and a status pill. On a narrow screen the columns are hidden and `narrow` (a
+// one-line summary of the same things) shows under the title instead. Clicking anywhere on the row opens it, except
+// links (a branch or pull request on GitHub). The title is the row's button, for the keyboard.
+function pageRow({ anim, title, wide, narrow = [], cells = [], pill, onOpen }) {
+  const cell = (content) => h('span', { class: `mt-cell${content ? '' : ' none'}` }, content || '—');
+  return h('li', { class: 'mytask sw-mytask', 'data-anim': anim, onclick: (e) => { if (!e.target.closest('a, button')) onOpen(); } },
+    h('div', { class: 'mytask-main' },
+      h('div', { class: 'mytask-text' }, h('button', { type: 'button', class: 'linkish sw-mytask-title', onclick: onOpen }, title)),
+      h('div', { class: 'mytask-meta mt-narrow' }, narrow.filter(Boolean).map((part) => (typeof part === 'string' ? h('span', {}, part) : part))),
+      wide ? h('div', { class: 'mytask-meta mt-wide' }, h('span', {}, wide)) : null),
+    cells.map(cell),
+    h('span', { class: 'sw-cell-pill' }, pill));
 }
 
-// Column labels above the rows, matching listRow()'s cells.
-function listHead(labels, last) {
-  return h('div', { class: 'sw-rows-head', 'aria-hidden': 'true' },
-    h('span', {}, ''), labels.map((l) => h('span', {}, l)), h('span', {}, last), h('span', {}, ''));
+// A heading with a count, then its rows. Nothing when there are no rows.
+function pageSection(title, items, row) {
+  if (!items?.length) return null;
+  return h('section', { class: 'mytasks-section' },
+    h('div', { class: 'mytasks-head' }, h('h3', {}, title), h('span', { class: 'meta' }, String(items.length))),
+    h('ul', { class: 'mytasks-list' }, items.map(row)));
 }
 
 const initialsOf = (name) => name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
@@ -490,65 +523,103 @@ function stagePill(stageKey) {
   return h('span', { class: 'pill sw-stage-pill' }, h('span', { class: 'dot', style: { background: stageColor(stageKey) } }), nameOf(stages(), stageKey));
 }
 
-export function renderBugs() {
-  const bugs = sortSoftwareTasks(state.softwareTasks.filter((t) => t.work_type === 'bug'), 'number').reverse();
-  const open = bugs.filter((t) => t.stage !== 'done');
-  const fixed = bugs.filter((t) => t.stage === 'done');
-  const row = (t) => listRow({
+// Bugs, laid out like My Tasks: the numbers at the top, then open bugs grouped by where they are on the board
+// (furthest along first), and the fixed ones when "Show fixed" is on.
+const BUG_STAGE_ORDER = ['progress', 'review', 'testing', 'todo', 'backlog'];
+
+function bugRow(t) {
+  const people = assigneesOf(t);
+  return pageRow({
     anim: `software-${t.id}`,
     title: [h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title],
-    sub: [t.subsystem, peopleLabel(assigneesOf(t).map(personName)) || 'Unassigned', t.note].filter(Boolean).join(' · '),
-    detail: t.note,
+    wide: t.note,
+    narrow: [t.subsystem, peopleLabel(people.map(personName)) || 'Unassigned', branchLink(t), t.note],
     cells: [
       t.subsystem,
-      assigneesOf(t).length ? peopleChip(assigneesOf(t), 'sw-person') : null,
-      t.branch || t.pr_state ? h('span', { class: 'sw-code' }, branchLink(t), prBadge(t)) : null,
+      people.length ? peopleChip(people, 'sw-person') : null,
+      branchLink(t),
+      t.pr_number ? h('span', { class: 'sw-code' }, prLink(t), prBadge(t)) : null,
       shortDay(t.created_at),
     ],
     pill: stagePill(t.stage),
     onOpen: () => openSoftwareTaskModal(t),
   });
-  const head = listHead(['Subsystem', 'Assigned', 'Branch', 'Reported'], 'Stage');
+}
+
+export function renderBugs() {
+  const { byStage, fixed, counts } = bugSections(state.softwareTasks);
+  const showFixed = prefs.get('swBugsShowFixed', false);
   const toolbar = h('div', { class: 'toolbar' },
     h('h2', { class: 'page-title' }, 'Bugs'),
     h('div', { class: 'grow' }),
-    h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openSoftwareTaskModal(null, { work_type: 'bug', stage: 'backlog' }) }, '+ Report bug'));
-  if (!bugs.length) {
-    return h('div', { class: 'sw-page' }, toolbar, h('div', { class: 'empty' }, 'No bugs reported. Click "+ Report bug" when something on the robot misbehaves; it goes into the Backlog on the software board.'));
+    h('div', { class: 'toolbar-actions' },
+      fixed.length ? h('label', { class: 'check-label' },
+        h('input', { type: 'checkbox', checked: showFixed, onchange: (e) => { prefs.set('swBugsShowFixed', e.target.checked); render(); } }),
+        'Show fixed') : null,
+      h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openSoftwareTaskModal(null, { work_type: 'bug', stage: 'backlog' }) }, '+ Report bug')));
+  if (!counts.open && !counts.fixed) {
+    return h('div', { class: 'mytasks mytasks-bugs' }, toolbar, h('div', { class: 'empty' },
+      'No bugs reported. Click "+ Report bug" when something on the robot misbehaves; it goes into the Backlog on the software board.'));
   }
-  return h('div', { class: 'sw-page sw-bugs' }, toolbar, head,
-    open.length ? h('div', { class: 'sw-rows' }, open.map(row)) : h('div', { class: 'empty' }, 'No open bugs.'),
-    fixed.length ? h('div', { class: 'sw-subhead' }, `Fixed · ${fixed.length}`) : null,
-    fixed.length ? h('div', { class: 'sw-rows done' }, fixed.map(row)) : null);
+  const stats = h('div', { class: 'stats' },
+    stat('Open bugs', counts.open),
+    stat('Unassigned', counts.unassigned, counts.unassigned ? 'attn' : ''),
+    stat('Being fixed', counts.active),
+    stat('Fixed', counts.fixed));
+  return h('div', { class: 'mytasks mytasks-bugs' }, toolbar, stats,
+    counts.open ? null : h('div', { class: 'empty' }, `No open bugs: ${plural(counts.fixed, 'bug')} fixed.`),
+    counts.open || showFixed ? myTasksHead(['Bug', 'Subsystem', 'Assigned', 'Branch', 'Pull request', 'Reported', 'Stage']) : null,
+    BUG_STAGE_ORDER.map((key) => pageSection(nameOf(stages(), key), byStage[key], bugRow)),
+    showFixed ? pageSection('Fixed', fixed, bugRow) : null);
+}
+
+// Feature Requests, laid out like My Tasks: the numbers at the top, then requests grouped by status. Done and
+// Declined show when "Show closed" is on.
+function requestRow(r) {
+  const statuses = state.software.requestStatuses;
+  // The task a request turned into, if any: its number and where it is on the board.
+  const t = r.task_id && state.softwareTasks.find((x) => x.id === r.task_id);
+  const task = t ? h('span', { class: 'sw-linked' }, h('span', { class: 'sw-num' }, `#${t.number}`),
+    h('span', { class: 'dot', style: { background: stageColor(t.stage) } }), nameOf(stages(), t.stage)) : null;
+  return pageRow({
+    anim: `request-${r.id}`,
+    title: r.title,
+    wide: r.description ? String(r.description).split('\n')[0] : null,
+    narrow: [r.subsystem, `Requested by ${r.requested_by || 'someone'}`, t ? `Task #${t.number}` : null],
+    cells: [r.subsystem, r.requested_by, task, shortDay(r.created_at)],
+    pill: h('span', { class: `pill req-status ${r.status}` }, nameOf(statuses, r.status)),
+    onOpen: () => openFeatureRequestModal(r),
+  });
 }
 
 export function renderFeatureRequests() {
   const statuses = state.software.requestStatuses;
-  const rows = sortFeatureRequests(state.featureRequests, statuses);
+  const { byStatus, open, closed } = requestSections(state.featureRequests);
+  const showClosed = prefs.get('swRequestsShowClosed', false);
   const toolbar = h('div', { class: 'toolbar' },
     h('h2', { class: 'page-title' }, 'Feature Requests'),
     h('div', { class: 'grow' }),
-    h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openFeatureRequestModal(null) }, '+ Request feature'));
-  if (!rows.length) {
-    return h('div', { class: 'sw-page' }, toolbar, h('div', { class: 'empty' }, 'No feature requests yet. Anyone on the team (drive team, mentors, scouts) can ask the software team for something here.'));
+    h('div', { class: 'toolbar-actions' },
+      closed ? h('label', { class: 'check-label' },
+        h('input', { type: 'checkbox', checked: showClosed, onchange: (e) => { prefs.set('swRequestsShowClosed', e.target.checked); render(); } }),
+        'Show closed') : null,
+      h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openFeatureRequestModal(null) }, '+ Request feature')));
+  if (!open && !closed) {
+    return h('div', { class: 'mytasks mytasks-requests' }, toolbar, h('div', { class: 'empty' },
+      'No feature requests yet. Anyone on the team (drive team, mentors, scouts) can ask the software team for something here.'));
   }
-  // The task a request turned into, if any: its number and where it is on the board.
-  const taskCell = (r) => {
-    const t = r.task_id && state.softwareTasks.find((x) => x.id === r.task_id);
-    return t ? h('span', { class: 'sw-linked' }, h('span', { class: 'sw-num' }, `#${t.number}`),
-      h('span', { class: 'dot', style: { background: stageColor(t.stage) } }), nameOf(stages(), t.stage)) : null;
-  };
-  return h('div', { class: 'sw-page sw-requests' }, toolbar,
-    listHead(['Subsystem', 'Requested by', 'Task', 'Requested'], 'Status'),
-    h('div', { class: 'sw-rows' }, rows.map((r) => listRow({
-      anim: `request-${r.id}`,
-      title: r.title,
-      sub: [r.subsystem, `Requested by ${r.requested_by || 'someone'}`].filter(Boolean).join(' · '),
-      detail: r.description ? String(r.description).split('\n')[0] : null,
-      cells: [r.subsystem, r.requested_by, taskCell(r), shortDay(r.created_at)],
-      pill: h('span', { class: `pill req-status ${r.status}` }, nameOf(statuses, r.status)),
-      onOpen: () => openFeatureRequestModal(r),
-    }))));
+  const count = (key) => byStatus[key]?.length || 0;
+  const stats = h('div', { class: 'stats' },
+    stat('New', count('new'), count('new') ? 'attn' : ''),
+    stat('Under review', count('review')),
+    stat('Accepted', count('accepted')),
+    stat('Done', count('done')));
+  const sectionsFor = (keys) => keys.map((key) => pageSection(nameOf(statuses, key), byStatus[key], requestRow));
+  return h('div', { class: 'mytasks mytasks-requests' }, toolbar, stats,
+    open ? null : h('div', { class: 'empty' }, `Nothing waiting: ${plural(closed, 'request')} closed.`),
+    open || showClosed ? myTasksHead(['Request', 'Subsystem', 'Requested by', 'Task', 'Requested', 'Status']) : null,
+    sectionsFor(OPEN_REQUEST_STATUSES),
+    showClosed ? sectionsFor(CLOSED_REQUEST_STATUSES) : null);
 }
 
 export function openFeatureRequestModal(request) {
@@ -617,35 +688,24 @@ const MY_STAGE_ORDER = [
 ];
 
 // One task. Wide screens: subsystem, type, branch and pull request in columns, with the card's note under the title.
-// Narrow screens: the one-line summary (.mt-narrow) instead.
-// Clicking anywhere on the row opens the task, except the branch and pull request links, which go to GitHub.
-// (The title is the row's button, for the keyboard; it opens the task itself.)
 function myRow(t) {
-  const cell = (content) => h('span', { class: `mt-cell${content ? '' : ' none'}` }, content || '—');
-  return h('li', { class: 'mytask sw-mytask', onclick: (e) => { if (!e.target.closest('a, button')) openSoftwareTaskModal(t); } },
-    h('div', { class: 'mytask-main' },
-      h('div', { class: 'mytask-text' }, h('button', { type: 'button', class: 'linkish sw-mytask-title', onclick: () => openSoftwareTaskModal(t) },
-        h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title)),
-      h('div', { class: 'mytask-meta mt-narrow' },
-        t.subsystem ? h('span', {}, t.subsystem) : null,
-        h('span', {}, nameOf(state.software.workTypes, t.work_type)),
-        branchLink(t),
-        prLink(t, `PR #${t.pr_number}`),
-        t.note ? h('span', {}, t.note) : null),
-      t.note ? h('div', { class: 'mytask-meta mt-wide' }, h('span', {}, t.note)) : null),
-    cell(t.subsystem),
-    cell(nameOf(state.software.workTypes, t.work_type)),
-    cell(branchLink(t)),
-    cell(t.pr_number ? h('span', { class: 'sw-code' }, prLink(t), prBadge(t)) : null),
-    h('span', { class: 'sw-cell-pill' }, stagePill(t.stage)));
+  return pageRow({
+    anim: `software-${t.id}`,
+    title: [h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title],
+    wide: t.note,
+    narrow: [t.subsystem, nameOf(state.software.workTypes, t.work_type), branchLink(t), prLink(t, `PR #${t.pr_number}`), t.note],
+    cells: [
+      t.subsystem,
+      nameOf(state.software.workTypes, t.work_type),
+      branchLink(t),
+      t.pr_number ? h('span', { class: 'sw-code' }, prLink(t), prBadge(t)) : null,
+    ],
+    pill: stagePill(t.stage),
+    onOpen: () => openSoftwareTaskModal(t),
+  });
 }
 
-function mySection(title, rows) {
-  if (!rows?.length) return null;
-  return h('section', { class: 'mytasks-section' },
-    h('div', { class: 'mytasks-head' }, h('h3', {}, title), h('span', { class: 'meta' }, String(rows.length))),
-    h('ul', { class: 'mytasks-list' }, rows.map(myRow)));
-}
+const mySection = (title, rows) => pageSection(title, rows, myRow);
 
 export function renderSoftwareMyTasks() {
   const mine = softwareMyTasks(state.softwareTasks, state.user.id);
