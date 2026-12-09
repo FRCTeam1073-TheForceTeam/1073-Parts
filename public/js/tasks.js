@@ -1,5 +1,6 @@
 // My tasks tab: the checklist tasks on the board's custom parts that are assigned to you, in the open project.
-import { h, api, attempt, plural, prefs, state, mechById, render, stat } from './core.js';
+import { h, api, attempt, plural, prefs, state, mechById, render, stat, currentProject } from './core.js';
+import { renderMySoftwareTasks } from './software.js';
 import { openCustomPartModal } from './custom-modal.js';
 import { stageOf, today } from './board.js';
 
@@ -63,6 +64,7 @@ function section(title, hint, entries, columns) {
 }
 
 export function renderMyTasks() {
+  if (currentProject()?.type === 'software') return renderMySoftwareTasks();
   const columns = state.columns;
   const groups = myTasks(state.customParts, columns, state.user.id);
   const showDone = prefs.get('myTasksShowDone', false);

@@ -11,18 +11,30 @@ import {
   sniffImage, isPrivateAddress, isBuiltInSupplier, STATUSES, INVENTORY_FIELDS, CUSTOM_FIELDS, VENDOR_COLORS,
   FILE_TYPES, MAX_FILE_MB, IMAGE_TYPES, buildTaskData, buildTaskPatch, canDeleteTask,
   pickProject, buildProjectData, buildProjectPatch, projectChangeBlocked, matchMechanism,
+  buildSoftwareTaskData, buildSoftwareTaskPatch, pairingBlocked, WORK_TYPES, DEFAULT_SUBSYSTEMS,
+  requestKind, buildRequestData, buildRequestPatch, ACCEPTED_STATUS, REQUEST_STATUSES, BUG_SEVERITIES,
 } from './logic.js';
+import { linkTasks } from './github-core.js';
+
+// Used when no GitHub client is passed in: nothing is connected and nothing is fetched.
+const NO_GITHUB = {
+  isConfigured: () => false,
+  saveToken() {},
+  testConnection: async () => { throw new HttpError(400, 'GitHub is not set up on this server.'); },
+  repoActivity: async () => { throw new HttpError(400, 'GitHub is not set up on this server.'); },
+};
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PROJECT_ROOT = path.resolve(SERVER_DIR, '..');
 
 // Dependencies are passed in (never imported here), so this module loads without opening the database.
-// store: data.js API. auth: auth.js API. suppliers: suppliers.js. onshape: onshape.js.
+// store: data.js API. auth: auth.js API. suppliers: suppliers.js. onshape: onshape.js. github: github.js.
 export function createApp({
   store,
   auth,
   suppliers,
   onshape,
+  github = NO_GITHUB,
   createBackup,
   dataDir,
   setupCode = '',
@@ -206,6 +218,11 @@ export function createApp({
       columns: store.listBoardColumns(),
       team: store.listTeam(),
       onshapeConnected: onshape.isConfigured(),
+      githubConnected: github.isConfigured(),
+      softwareStages: store.listSoftwareStages(),
+      workTypes: WORK_TYPES,
+      requestStatuses: REQUEST_STATUSES,
+      bugSeverities: BUG_SEVERITIES,
       vendors: store.listVendors(),
     });
   });
@@ -226,7 +243,11 @@ export function createApp({
     const data = buildProjectData(req.body || {});
     res.json(store.transaction(() => {
       const created = store.createProject({ ...data, sort: store.nextProjectSort() });
-      if (req.body?.copy_mechanisms !== false) store.copyMechanisms(req.project.id, created.id);
+      // An EM project copies the open project's mechanisms; a software project starts with the usual code subsystems.
+      if (data.type === 'em' && req.body?.copy_mechanisms !== false) store.copyMechanisms(req.project.id, created.id);
+      if (data.type === 'software') {
+        DEFAULT_SUBSYSTEMS.forEach(([name, color], i) => store.createMechanism({ name, color, sort: i + 1, project_id: created.id }));
+      }
       return created;
     }));
   }));
@@ -237,6 +258,10 @@ export function createApp({
     const data = buildProjectPatch(req.body || {});
     const blocked = data.archived ? projectChangeBlocked(store.listProjects(), project, 'archive') : null;
     if (blocked) return res.status(400).json({ error: blocked });
+    if (data.linked_project_id != null) {
+      const pairBlocked = pairingBlocked({ ...project, ...data }, store.getProject(data.linked_project_id));
+      if (pairBlocked) return res.status(400).json({ error: pairBlocked });
+    }
     res.json(store.updateProject(project.id, data));
   }));
 
@@ -256,6 +281,9 @@ export function createApp({
     const target = store.getProject(req.params.id);
     if (!target) return res.status(404).json({ error: 'Not found' });
     const ids = (list) => (Array.isArray(list) ? list.slice(0, 1000).map(Number).filter(Number.isInteger) : []);
+    if (target.type === 'software' && ids(req.body?.order_ids).length) {
+      return res.status(400).json({ error: "Software projects don't have orders. Move them to an EM project." });
+    }
     const targetMechs = store.listMechanisms(target.id);
     const mechFor = (row) => (row.mechanism_id ? matchMechanism(store.getMechanism(row.mechanism_id), targetMechs) : null);
     const result = { orders: 0, parts: 0, unassigned: 0 };
@@ -636,6 +664,185 @@ export function createApp({
     if (!rest.length) return res.status(400).json({ error: 'The board needs at least one column.' });
     store.deleteBoardColumn(id, rest[0].id);
     res.json({ ok: true });
+  }));
+
+  // -------------------------------------------------------------------------
+  // Software board: tasks in software projects, and the stages they move through (shared by software projects).
+  // Anyone signed in can add and move tasks, like custom parts.
+
+  const softwareProject = (req) => {
+    if (req.project.type !== 'software') throw new HttpError(400, 'Software tasks belong to a software project.');
+    return req.project;
+  };
+  // Subsystems are the project's own list (the mechanisms table); stage null is the Backlog.
+  const checkSoftwareRefs = (data, projectId) => {
+    if (data.subsystem_id != null && store.getMechanism(data.subsystem_id)?.project_id !== projectId) throw new HttpError(400, 'Unknown subsystem');
+    if (data.stage_id != null && !store.listSoftwareStages().some((s) => s.id === data.stage_id)) throw new HttpError(400, 'Unknown stage');
+    checkAssignee(data.assigned_to);
+  };
+
+  // A task in the last stage is done: the bug reports and feature requests it came from close too.
+  const finishIfDone = (task) => {
+    if (task?.stage_id != null && task.stage_id === store.listSoftwareStages().at(-1)?.id) store.finishRequestsForTask(task.id);
+  };
+
+  app.get('/api/software-tasks', (req, res) => {
+    res.json(req.project.type === 'software' ? store.listSoftwareTasks(req.project.id) : []);
+  });
+
+  // New tasks go to the first stage unless they say otherwise (stage_id: null puts one in the Backlog).
+  app.post('/api/software-tasks', wrap((req, res) => {
+    const project = softwareProject(req);
+    const body = req.body || {};
+    const data = buildSoftwareTaskData(body);
+    if (!('stage_id' in body)) data.stage_id = store.listSoftwareStages()[0]?.id ?? null;
+    checkSoftwareRefs(data, project.id);
+    const created = store.insertSoftwareTask({ ...data, project_id: project.id, created_by: req.user.id });
+    res.json(store.updateSoftwareTask(created.id, {}, store.softwareDoneSql(created.stage_id)));
+  }));
+
+  app.patch('/api/software-tasks/:id', wrap((req, res) => {
+    const task = store.getSoftwareTask(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Not found' });
+    const data = buildSoftwareTaskPatch(req.body || {});
+    checkSoftwareRefs(data, task.project_id);
+    const moved = 'stage_id' in data && data.stage_id !== task.stage_id;
+    if (moved) {
+      const rest = store.softwareTasksInStage(task.project_id, data.stage_id, task.id);
+      data.sort = computeCardSort(rest, null);
+    }
+    const updated = store.updateSoftwareTask(task.id, data, moved ? store.softwareDoneSql(data.stage_id) : '');
+    if (moved) finishIfDone(updated);
+    res.json(updated);
+  }));
+
+  // Drag and drop: put a task in a stage (null = Backlog), before another task or at the end.
+  app.post('/api/software-tasks/:id/move', wrap((req, res) => {
+    const task = store.getSoftwareTask(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Not found' });
+    const raw = req.body?.stage_id;
+    const stageId = raw == null || raw === '' ? null : Number(raw);
+    if (stageId != null && !store.listSoftwareStages().some((s) => s.id === stageId)) return res.status(400).json({ error: 'Unknown stage' });
+    const sort = computeCardSort(store.softwareTasksInStage(task.project_id, stageId, task.id), req.body?.before_id);
+    const updated = store.updateSoftwareTask(task.id, { stage_id: stageId, sort }, store.softwareDoneSql(stageId));
+    finishIfDone(updated);
+    res.json(updated);
+  }));
+
+  app.delete('/api/software-tasks/:id', wrap((req, res) => {
+    const task = store.getSoftwareTask(req.params.id);
+    if (!task) return res.json({ ok: true });
+    if (!isMentor(req.user) && task.created_by !== req.user.id) {
+      return res.status(403).json({ error: 'Only mentors or the person who added it can delete this task.' });
+    }
+    store.deleteSoftwareTask(task.id);
+    res.json({ ok: true });
+  }));
+
+  // Bug reports and feature requests. Anyone can file and update one; mentors or whoever filed it can delete it.
+  app.get('/api/software-requests', (req, res) => {
+    res.json(req.project.type === 'software' ? store.listSoftwareRequests(req.project.id) : []);
+  });
+
+  app.post('/api/software-requests', wrap((req, res) => {
+    if (req.project.type !== 'software') throw new HttpError(400, 'Bug reports and feature requests belong to a software project.');
+    const project = req.project;
+    const data = buildRequestData(requestKind(req.body?.kind), req.body || {});
+    if (data.subsystem_id != null && store.getMechanism(data.subsystem_id)?.project_id !== project.id) throw new HttpError(400, 'Unknown subsystem');
+    res.json(store.insertSoftwareRequest({ ...data, project_id: project.id, requested_by: req.user.id }));
+  }));
+
+  app.patch('/api/software-requests/:id', wrap((req, res) => {
+    const request = store.getSoftwareRequest(req.params.id);
+    if (!request) return res.status(404).json({ error: 'Not found' });
+    const data = buildRequestPatch(request.kind, req.body || {});
+    if (data.subsystem_id != null && store.getMechanism(data.subsystem_id)?.project_id !== request.project_id) throw new HttpError(400, 'Unknown subsystem');
+    res.json(store.updateSoftwareRequest(request.id, data));
+  }));
+
+  app.delete('/api/software-requests/:id', wrap((req, res) => {
+    const request = store.getSoftwareRequest(req.params.id);
+    if (!request) return res.json({ ok: true });
+    if (!isMentor(req.user) && request.requested_by !== req.user.id) {
+      return res.status(403).json({ error: 'Only mentors or the person who filed it can delete this.' });
+    }
+    store.deleteSoftwareRequest(request.id);
+    res.json({ ok: true });
+  }));
+
+  // Turn a bug report or feature request into a task in the board's first stage, and mark it Confirmed / Accepted.
+  app.post('/api/software-requests/:id/task', wrap((req, res) => {
+    const request = store.getSoftwareRequest(req.params.id);
+    if (!request) return res.status(404).json({ error: 'Not found' });
+    if (request.task_id && store.getSoftwareTask(request.task_id)) return res.status(400).json({ error: 'This already has a task on the board.' });
+    const result = store.transaction(() => {
+      const task = store.insertSoftwareTask({
+        project_id: request.project_id,
+        title: request.title,
+        subsystem_id: request.subsystem_id,
+        work_type: request.kind === 'bug' ? 'Bug' : 'Feature',
+        stage_id: store.listSoftwareStages()[0]?.id ?? null,
+        description: request.description,
+        created_by: req.user.id,
+      });
+      const status = request.status === 'New' || request.status === 'Under review' ? ACCEPTED_STATUS[request.kind] : request.status;
+      return { task, request: store.updateSoftwareRequest(request.id, { task_id: task.id, status }) };
+    });
+    res.json(result);
+  }));
+
+  app.post('/api/software-stages', mentor, wrap((req, res) => {
+    const name = String(req.body?.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Name required' });
+    res.json(store.createSoftwareStage({ name, color: req.body.color || '#64748b', sort: store.nextSoftwareStageSort() }));
+  }));
+
+  app.patch('/api/software-stages/:id', mentor, wrap((req, res) => {
+    const data = pick(req.body, ['name', 'color', 'sort']);
+    if ('name' in data && !String(data.name || '').trim()) return res.status(400).json({ error: 'Name required' });
+    res.json(store.updateSoftwareStage(Number(req.params.id), data));
+  }));
+
+  // Remove a stage; its tasks move to the first remaining stage.
+  app.delete('/api/software-stages/:id', mentor, wrap((req, res) => {
+    const id = Number(req.params.id);
+    const rest = store.listSoftwareStages().filter((s) => s.id !== id);
+    if (!rest.length) return res.status(400).json({ error: 'The board needs at least one stage.' });
+    store.deleteSoftwareStage(id, rest[0].id);
+    res.json({ ok: true });
+  }));
+
+  // -------------------------------------------------------------------------
+  // GitHub (read-only): admins save a token; the software board asks which branch and pull request each task has.
+
+  app.put('/api/github/token', admin, wrap(async (req, res) => {
+    const token = String(req.body?.token || '').trim();
+    if (!token) return res.status(400).json({ error: 'Paste a token first.' });
+    github.saveToken(token);
+    try {
+      res.json({ ok: true, ...(await github.testConnection()) });
+    } catch (err) {
+      github.saveToken(''); // don't keep a token that doesn't work
+      res.status(400).json({ error: err.message });
+    }
+  }));
+
+  app.delete('/api/github/token', admin, (req, res) => {
+    github.saveToken('');
+    res.json({ ok: true });
+  });
+
+  // { repo, links: { taskId: { branch, branchUrl, branchExists, pr } }, error }. A GitHub problem is reported in
+  // error (with a 200), so the board still shows its tasks.
+  app.get('/api/github/status', wrap(async (req, res) => {
+    const repo = req.project.type === 'software' ? req.project.github_repo : null;
+    if (!repo) return res.json({ repo: null, links: {}, error: null });
+    try {
+      const activity = await github.repoActivity(repo);
+      res.json({ repo, links: linkTasks(store.listSoftwareTasks(req.project.id), activity), error: null });
+    } catch (err) {
+      res.json({ repo, links: {}, error: err.message });
+    }
   }));
 
   // -------------------------------------------------------------------------

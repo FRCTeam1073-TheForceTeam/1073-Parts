@@ -12,7 +12,10 @@ export const APPROVED_NOW = `approved_at = ${NOW}`;
 export const UPDATED_NOW = `updated_at = ${NOW}`;
 
 // Run fn in one transaction: commit when it returns, roll back and rethrow when it throws.
+// Called inside a transaction that is already open, fn just joins it, so the outer one commits or rolls back
+// everything (insertSoftwareTask is used both alone and inside a route's transaction).
 export function transaction(fn) {
+  if (db.isTransaction) return fn();
   db.exec('BEGIN');
   try {
     const result = fn();
@@ -164,6 +167,8 @@ export function projectCounts(id) {
   return {
     orders: db.prepare('SELECT COUNT(*) AS n FROM orders WHERE project_id = ?').get(Number(id)).n,
     parts: db.prepare('SELECT COUNT(*) AS n FROM custom_parts WHERE project_id = ?').get(Number(id)).n,
+    tasks: db.prepare('SELECT COUNT(*) AS n FROM software_tasks WHERE project_id = ?').get(Number(id)).n,
+    requests: db.prepare('SELECT COUNT(*) AS n FROM software_requests WHERE project_id = ?').get(Number(id)).n,
   };
 }
 
@@ -172,6 +177,7 @@ export function deleteProject(id) {
   return transaction(() => {
     db.prepare('UPDATE inventory SET mechanism_id = NULL WHERE mechanism_id IN (SELECT id FROM mechanisms WHERE project_id = ?)').run(Number(id));
     db.prepare('DELETE FROM mechanisms WHERE project_id = ?').run(Number(id));
+    db.prepare('UPDATE projects SET linked_project_id = NULL WHERE linked_project_id = ?').run(Number(id));
     remove('projects', Number(id));
   });
 }
@@ -216,6 +222,101 @@ export function updateMechanism(id, fields) {
 
 export function deleteMechanism(id) {
   remove('mechanisms', id);
+}
+
+// ---------------------------------------------------------------------------
+// Software board: stages (shared by every software project) and tasks (per project)
+
+export function listSoftwareStages() {
+  return db.prepare('SELECT * FROM software_stages ORDER BY sort, id').all();
+}
+
+export function nextSoftwareStageSort() {
+  return db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM software_stages').get().s;
+}
+
+export function createSoftwareStage(fields) {
+  return insert('software_stages', fields);
+}
+
+export function updateSoftwareStage(id, fields) {
+  return update('software_stages', Number(id), fields);
+}
+
+// Remove a stage; its tasks move to fallbackId in the same transaction (Backlog tasks stay in the Backlog).
+export function deleteSoftwareStage(id, fallbackId) {
+  return transaction(() => {
+    db.prepare('UPDATE software_tasks SET stage_id = ? WHERE stage_id = ?').run(fallbackId, Number(id));
+    remove('software_stages', Number(id));
+  });
+}
+
+export function listSoftwareTasks(projectId) {
+  return db.prepare('SELECT * FROM software_tasks WHERE project_id = ? ORDER BY sort, id').all(Number(projectId));
+}
+
+export function getSoftwareTask(id) {
+  return db.prepare('SELECT * FROM software_tasks WHERE id = ?').get(Number(id));
+}
+
+// A new task gets the next number in its project (#1, #2, ...) and goes to the end of its stage.
+export function insertSoftwareTask(fields) {
+  return transaction(() => {
+    const number = db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM software_tasks WHERE project_id = ?').get(Number(fields.project_id)).n;
+    const sort = db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM software_tasks WHERE project_id = ? AND stage_id IS ?')
+      .get(Number(fields.project_id), fields.stage_id ?? null).s;
+    return insert('software_tasks', { ...fields, number, sort });
+  });
+}
+
+// extraSql comes from softwareDoneSql below.
+export function updateSoftwareTask(id, fields, extraSql = '') {
+  return update('software_tasks', Number(id), fields, [UPDATED_NOW, extraSql].filter(Boolean).join(', '));
+}
+
+export function deleteSoftwareTask(id) {
+  remove('software_tasks', Number(id));
+}
+
+// Tasks in one stage (null = Backlog) of a project's board, in board order, leaving out the one being moved.
+export function softwareTasksInStage(projectId, stageId, exceptId) {
+  return db.prepare('SELECT id, sort FROM software_tasks WHERE project_id = ? AND stage_id IS ? AND id != ? ORDER BY sort, id')
+    .all(Number(projectId), stageId ?? null, Number(exceptId));
+}
+
+// done_at is set while a task sits in the last stage.
+export function softwareDoneSql(stageId) {
+  const last = db.prepare('SELECT id FROM software_stages ORDER BY sort DESC, id DESC LIMIT 1').get()?.id;
+  return stageId != null && Number(stageId) === last ? `done_at = COALESCE(done_at, ${NOW})` : 'done_at = NULL';
+}
+
+// ---------------------------------------------------------------------------
+// Bug reports and feature requests
+
+export function listSoftwareRequests(projectId) {
+  return db.prepare('SELECT * FROM software_requests WHERE project_id = ? ORDER BY created_at DESC, id DESC').all(Number(projectId));
+}
+
+export function getSoftwareRequest(id) {
+  return db.prepare('SELECT * FROM software_requests WHERE id = ?').get(Number(id));
+}
+
+export function insertSoftwareRequest(fields) {
+  return insert('software_requests', fields);
+}
+
+export function updateSoftwareRequest(id, fields) {
+  return update('software_requests', Number(id), fields, UPDATED_NOW);
+}
+
+export function deleteSoftwareRequest(id) {
+  remove('software_requests', Number(id));
+}
+
+// When a task reaches Done, the bugs and requests it came from close too (Fixed / Done), unless already closed.
+export function finishRequestsForTask(taskId) {
+  db.prepare(`UPDATE software_requests SET status = CASE kind WHEN 'bug' THEN 'Fixed' ELSE 'Done' END, ${UPDATED_NOW}
+    WHERE task_id = ? AND status NOT IN ('Fixed', 'Done', 'Won''t fix', 'Declined')`).run(Number(taskId));
 }
 
 // ---------------------------------------------------------------------------

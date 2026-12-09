@@ -231,29 +231,50 @@ function budgetCents(value) {
   return n;
 }
 
-// A new project from a request body: { name, budget_cents }.
-export function buildProjectData(body = {}) {
-  return { name: projectName(body.name), budget_cents: budgetCents(body.budget_cents) };
+// Project types: EM (electrical/mechanical: parts, orders, inventory, budget) and Software.
+export const PROJECT_TYPES = ['em', 'software'];
+
+function projectType(value) {
+  if (value == null || value === '') return 'em';
+  const type = String(value).toLowerCase();
+  if (!PROJECT_TYPES.includes(type)) throw new HttpError(400, 'Project type must be EM or Software');
+  return type;
 }
 
-// Changes to a project: any of name, budget_cents, archived. Keys not in the body are left out.
+// A new project from a request body: { name, budget_cents, type }. Type defaults to EM.
+export function buildProjectData(body = {}) {
+  return { name: projectName(body.name), budget_cents: budgetCents(body.budget_cents), type: projectType(body.type) };
+}
+
+// Changes to a project: any of name, budget_cents, archived, type. Keys not in the body are left out.
 export function buildProjectPatch(body = {}) {
   const out = {};
   if ('name' in body) out.name = projectName(body.name);
   if ('budget_cents' in body) out.budget_cents = budgetCents(body.budget_cents);
   if ('archived' in body) out.archived = body.archived ? 1 : 0;
+  if ('type' in body) out.type = projectType(body.type);
+  if ('github_repo' in body) out.github_repo = parseGithubRepo(body.github_repo);
+  if ('linked_project_id' in body) out.linked_project_id = optionalId(body.linked_project_id, 'Paired project');
   return out;
 }
 
 // Why a project can't be archived or deleted, or null when it can. `projects` is every project.
 // The team always keeps at least one project that isn't archived, and only an empty project can be deleted.
-export function projectChangeBlocked(projects, project, change, { orders = 0, parts = 0 } = {}) {
+export function projectChangeBlocked(projects, project, change, { orders = 0, parts = 0, tasks = 0, requests = 0 } = {}) {
   const othersActive = projects.some((p) => p.id !== project.id && !p.archived);
   if (change === 'archive' && !project.archived && !othersActive) return 'Keep at least one project open. Add the next one before archiving this.';
   if (change === 'delete') {
     if (projects.length <= 1) return 'The team needs at least one project.';
     if (!project.archived && !othersActive) return 'Keep at least one project open. Add the next one before deleting this.';
-    if (orders || parts) return `This project still has ${[orders && `${orders} order${orders === 1 ? '' : 's'}`, parts && `${parts} custom part${parts === 1 ? '' : 's'}`].filter(Boolean).join(' and ')}. Archive it instead, or delete those first.`;
+    if (orders || parts || tasks || requests) {
+      const what = [
+        orders && `${orders} order${orders === 1 ? '' : 's'}`,
+        parts && `${parts} custom part${parts === 1 ? '' : 's'}`,
+        tasks && `${tasks} software task${tasks === 1 ? '' : 's'}`,
+        requests && `${requests} bug report${requests === 1 ? '' : 's'} or feature request${requests === 1 ? '' : 's'}`,
+      ].filter(Boolean).join(' and ');
+      return `This project still has ${what}. Archive it instead, or delete those first.`;
+    }
   }
   return null;
 }
@@ -264,4 +285,158 @@ export function matchMechanism(mechanism, targetMechanisms) {
   if (!mechanism) return null;
   const key = (m) => String(m.name || '').trim().toLowerCase();
   return targetMechanisms.find((m) => key(m) === key(mechanism))?.id ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Software projects: GitHub repository, pairing, and the tasks on the software board
+
+// "owner/name" from what someone typed: owner/name, a github.com link, or a clone URL. Empty means none.
+export function parseGithubRepo(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  const m = raw.match(/^(?:https?:\/\/)?(?:www\.)?(?:github\.com[/:]|git@github\.com:)?([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/);
+  if (!m || /^\.+$/.test(m[2])) throw new HttpError(400, 'Enter the repository as owner/name, e.g. FRCTeam1073-TheForceTeam/Robot2027');
+  return `${m[1]}/${m[2]}`;
+}
+
+// Whether a project can be paired with another for the board's Software / Mechanical switch. Returns why not, or null.
+// A software project pairs with an EM project (not itself, not another software project).
+export function pairingBlocked(project, other) {
+  if (!other) return 'That project does not exist.';
+  if (other.id === project.id) return 'A project cannot be paired with itself.';
+  if ((project.type || 'em') !== 'software') return 'Only a software project can be paired with an EM project.';
+  if ((other.type || 'em') !== 'em') return 'Pair a software project with an EM project.';
+  return null;
+}
+
+function optionalId(value, label) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, `${label} is not valid`);
+  return n;
+}
+
+export const WORK_TYPES = ['Feature', 'Bug', 'PID tuning', 'Refactor', 'Testing', 'Docs'];
+
+// The subsystems a new software project starts with: [name, color].
+export const DEFAULT_SUBSYSTEMS = [
+  ['Drivetrain', '#3b82f6'], ['Intake', '#22c55e'], ['Shooter', '#f97316'], ['Vision', '#8b5cf6'],
+  ['Autonomous', '#14b8a6'], ['Dashboard', '#eab308'], ['Controls', '#ec4899'],
+];
+export const SOFTWARE_TITLE_MAX = 120;
+export const SOFTWARE_NOTE_MAX = 80;
+
+function softwareTitle(value) {
+  const title = String(value ?? '').trim();
+  if (!title) throw new HttpError(400, 'Task title is required');
+  if (title.length > SOFTWARE_TITLE_MAX) throw new HttpError(400, `Keep a task title under ${SOFTWARE_TITLE_MAX} characters`);
+  return title;
+}
+
+function workType(value) {
+  if (value == null || value === '') return 'Feature';
+  const found = WORK_TYPES.find((t) => t.toLowerCase() === String(value).trim().toLowerCase());
+  if (!found) throw new HttpError(400, `Work type must be one of: ${WORK_TYPES.join(', ')}`);
+  return found;
+}
+
+function shortNote(value) {
+  const note = String(value ?? '').trim();
+  if (note.length > SOFTWARE_NOTE_MAX) throw new HttpError(400, `Keep the status note under ${SOFTWARE_NOTE_MAX} characters`);
+  return note || null;
+}
+
+// A git branch name typed by hand: no spaces or characters git refuses. Empty means "find it by task number".
+export function branchName(value) {
+  const name = String(value ?? '').trim();
+  if (!name) return null;
+  if (name.length > 200 || !/^[A-Za-z0-9._\/-]+$/.test(name) || /\.\.|^[/.-]|[/.]$|\/\/|\.lock$/.test(name)) {
+    throw new HttpError(400, 'That is not a valid branch name (letters, numbers, - _ . / only, no spaces)');
+  }
+  return name;
+}
+
+const SOFTWARE_TASK_RULES = {
+  title: softwareTitle,
+  subsystem_id: (v) => optionalId(v, 'Subsystem'),
+  work_type: workType,
+  stage_id: (v) => optionalId(v, 'Stage'), // null = Backlog
+  assigned_to: (v) => optionalId(v, 'Assignee'),
+  status_note: shortNote,
+  branch: branchName,
+  description: (v) => (String(v ?? '').trim().slice(0, 5000) || null),
+};
+
+// A new software task from a request body. Anything not sent gets its default.
+export function buildSoftwareTaskData(body = {}) {
+  const out = {};
+  for (const [key, rule] of Object.entries(SOFTWARE_TASK_RULES)) out[key] = rule(body[key]);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Bug reports and feature requests
+
+export const REQUEST_KINDS = ['bug', 'feature'];
+export const BUG_SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
+// The statuses each kind moves through. The last two of each are closed.
+export const REQUEST_STATUSES = {
+  bug: ['New', 'Confirmed', 'Fixed', "Won't fix"],
+  feature: ['New', 'Under review', 'Accepted', 'Done', 'Declined'],
+};
+const CLOSED_STATUSES = { bug: ['Fixed', "Won't fix"], feature: ['Done', 'Declined'] };
+export const requestIsOpen = (r) => !CLOSED_STATUSES[r.kind]?.includes(r.status);
+// The status a request gets when it is turned into a task on the board.
+export const ACCEPTED_STATUS = { bug: 'Confirmed', feature: 'Accepted' };
+
+function pickFrom(list, value, label, fallback) {
+  if (value == null || value === '') return fallback;
+  const found = list.find((x) => x.toLowerCase() === String(value).trim().toLowerCase());
+  if (!found) throw new HttpError(400, `${label} must be one of: ${list.join(', ')}`);
+  return found;
+}
+
+const requestRules = (kind) => ({
+  title: (v) => {
+    const title = String(v ?? '').trim();
+    if (!title) throw new HttpError(400, kind === 'bug' ? 'Say what the bug is' : 'Say what the feature is');
+    if (title.length > SOFTWARE_TITLE_MAX) throw new HttpError(400, `Keep the title under ${SOFTWARE_TITLE_MAX} characters`);
+    return title;
+  },
+  description: (v) => (String(v ?? '').trim().slice(0, 5000) || null),
+  subsystem_id: (v) => optionalId(v, 'Subsystem'),
+  severity: (v) => (kind === 'bug' ? pickFrom(BUG_SEVERITIES, v, 'Severity', 'Medium') : null),
+  status: (v) => pickFrom(REQUEST_STATUSES[kind], v, 'Status', 'New'),
+  requester: (v) => {
+    const who = String(v ?? '').trim();
+    if (who.length > 60) throw new HttpError(400, 'Keep who asked under 60 characters');
+    return who || null;
+  },
+});
+
+export function requestKind(value) {
+  const kind = String(value ?? '').trim().toLowerCase();
+  if (!REQUEST_KINDS.includes(kind)) throw new HttpError(400, 'Choose a bug report or a feature request');
+  return kind;
+}
+
+// A new bug report or feature request. Anything not sent gets its default.
+export function buildRequestData(kind, body = {}) {
+  const out = { kind };
+  for (const [key, rule] of Object.entries(requestRules(kind))) out[key] = rule(body[key]);
+  return out;
+}
+
+// Changes to one: only the keys sent. The kind can't change.
+export function buildRequestPatch(kind, body = {}) {
+  const out = {};
+  for (const [key, rule] of Object.entries(requestRules(kind))) if (key in body) out[key] = rule(body[key]);
+  return out;
+}
+
+// Changes to a software task: only the keys sent.
+export function buildSoftwareTaskPatch(body = {}) {
+  const out = {};
+  for (const [key, rule] of Object.entries(SOFTWARE_TASK_RULES)) if (key in body) out[key] = rule(body[key]);
+  return out;
 }

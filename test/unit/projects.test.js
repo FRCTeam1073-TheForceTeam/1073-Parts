@@ -35,8 +35,8 @@ describe('project rules', () => {
   });
 
   it('trims a new project\'s name and keeps an empty budget as none', () => {
-    assert.deepEqual(buildProjectData({ name: '  2027 Robot ', budget_cents: '' }), { name: '2027 Robot', budget_cents: null });
-    assert.deepEqual(buildProjectData({ name: 'X', budget_cents: '250000' }), { name: 'X', budget_cents: 250000 });
+    assert.deepEqual(buildProjectData({ name: '  2027 Robot ', budget_cents: '' }), { name: '2027 Robot', budget_cents: null, type: 'em' });
+    assert.deepEqual(buildProjectData({ name: 'X', budget_cents: '250000' }), { name: 'X', budget_cents: 250000, type: 'em' });
   });
 
   it('refuses a project with no name or too long a name', () => {

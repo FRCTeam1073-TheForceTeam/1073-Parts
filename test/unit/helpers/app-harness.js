@@ -9,7 +9,7 @@ import * as suppliers from '../../../server/suppliers.js';
 import { createApp } from '../../../server/app.js';
 import { makeFakeStore } from './fake-store.js';
 
-export async function startHarness({ storeOptions = {}, setupCode = '', onshape = null, createBackup } = {}) {
+export async function startHarness({ storeOptions = {}, setupCode = '', onshape = null, github, createBackup } = {}) {
   const fake = makeFakeStore(storeOptions);
   const { store } = fake;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'parts-unit-'));
@@ -42,6 +42,7 @@ export async function startHarness({ storeOptions = {}, setupCode = '', onshape 
       testConnection: async () => ({ name: 'test' }),
       fetchParts: async () => [],
     },
+    ...(github ? { github } : {}),
     createBackup: createBackup || (function* () { throw new Error('this test has no backup'); }),
     dataDir,
     setupCode,

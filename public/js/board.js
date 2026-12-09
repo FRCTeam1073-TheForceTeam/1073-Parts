@@ -2,12 +2,13 @@
 import {
   h, api, money, plural, attempt, toast, prefs, state, supplierPill, mechById,
   render, refresh, seg, stat, rerenderKeepingFocus, isMentor, approvalRequired, personName,
-  processList, initials, lineTotal,
+  processList, initials, lineTotal, currentProject,
 } from './core.js';
 import { openCustomPartModal } from './custom-modal.js';
 import { openViewer, isViewable } from './viewer.js';
 import { openItemModal } from './item-modal.js';
 import { openPlacedOrderModal, openReceiveModal } from './orders.js';
+import { renderSoftwareBoard, pairSwitch } from './software.js';
 
 export const today = () => new Date().toISOString().slice(0, 10);
 export const isOverdue = (p, lastColumnId) => p.due_date && p.due_date < today() && p.column_id !== lastColumnId;
@@ -77,10 +78,12 @@ function filteredCustom() {
 }
 
 export function renderBoard() {
+  if (currentProject()?.type === 'software') return renderSoftwareBoard();
   const ui = state.ui;
   const custom = ui.boardMode === 'custom';
 
   const toolbar = h('div', { class: 'toolbar' },
+    pairSwitch(currentProject()),
     seg([['custom', 'Manufacturing'], ['cots', 'COTS orders']], ui.boardMode, (v) => setUi('boardMode', v, true)),
     custom ? seg([['board', 'Board'], ['list', 'List']], ui.boardView, (v) => setUi('boardView', v, true)) : null,
     h('input', { type: 'search', placeholder: 'Filter…', value: ui.boardQuery, oninput: (e) => { ui.boardQuery = e.target.value; rerenderKeepingFocus(e.target); } }),
@@ -127,7 +130,7 @@ export function renderBoard() {
 
 let dragging = null; // { id, kind }
 
-function makeColumn({ id, name, color, cards, onDrop, footer, canDrop = true }) {
+export function makeColumn({ id, name, color, cards, onDrop, footer, canDrop = true }) {
   const list = h('div', { class: 'kcards', 'data-col': id });
   list.append(...cards);
   if (canDrop) {
@@ -163,7 +166,7 @@ function makeColumn({ id, name, color, cards, onDrop, footer, canDrop = true }) 
     footer || null);
 }
 
-function makeCard(id, kind, draggable, onOpen, children) {
+export function makeCard(id, kind, draggable, onOpen, children) {
   const card = h('article', { class: 'kcard', 'data-id': id, draggable: draggable ? 'true' : null, tabindex: 0, onclick: onOpen,
     onkeydown: (e) => { if (e.key === 'Enter') onOpen(); } }, children);
   if (draggable) {

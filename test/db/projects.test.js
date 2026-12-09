@@ -46,8 +46,8 @@ test('projectCounts counts only that project\'s orders and custom parts', () => 
   makeOrder(t.data);
   makePart(t.data, column);
   makeOrder(t.data, { project_id: other.id });
-  assert.deepEqual(t.data.projectCounts(home.id), { orders: 2, parts: 1 });
-  assert.deepEqual(t.data.projectCounts(other.id), { orders: 1, parts: 0 });
+  assert.deepEqual(t.data.projectCounts(home.id), { orders: 2, parts: 1, tasks: 0, requests: 0 });
+  assert.deepEqual(t.data.projectCounts(other.id), { orders: 1, parts: 0, tasks: 0, requests: 0 });
 });
 
 test('copyMechanisms gives a new project the same names and colors, without budgets', () => {
@@ -90,4 +90,11 @@ test('custom part ordering on the board is kept separately for each project', ()
   assert.equal(t.data.nextCardSort(column.id, other.id), 2);
   assert.deepEqual(t.data.cardsInColumn(column.id, 0, homeProject(t.data).id).map((c) => c.id), [a.id]);
   assert.deepEqual(t.data.listCustomParts(other.id).length, 1);
+});
+
+test('a project keeps its type, and the type can be changed', () => {
+  t.reset();
+  const p = t.data.createProject({ name: 'Code', type: 'software', sort: 5 });
+  assert.equal(t.data.getProject(p.id).type, 'software');
+  assert.equal(t.data.updateProject(p.id, { type: 'em' }).type, 'em');
 });

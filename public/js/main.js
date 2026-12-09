@@ -10,6 +10,7 @@ import { renderMyTasks } from './tasks.js';
 import { renderCarts } from './carts.js';
 import { renderBudget } from './budget.js';
 import { renderSettings } from './settings.js';
+import { renderBugs, renderFeatures } from './requests.js';
 
 registerView('orders', renderOrders);
 registerView('board', renderBoard);
@@ -18,6 +19,8 @@ registerView('inventory', renderInventory);
 registerView('carts', renderCarts);
 registerView('budget', renderBudget);
 registerView('settings', renderSettings);
+registerView('bugs', renderBugs);
+registerView('features', renderFeatures);
 
 const topbar = document.querySelector('.topbar');
 const tabs = document.getElementById('tabs');

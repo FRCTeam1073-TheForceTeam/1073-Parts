@@ -110,6 +110,13 @@ export const state = {
   users: [],
   vendors: [],
   customParts: [],
+  softwareTasks: [],
+  softwareRequests: [],
+  requestStatuses: {},
+  bugSeverities: [],
+  softwareStages: [],
+  workTypes: [],
+  github: null,
   columns: [],
   team: [],
   selected: new Set(),
@@ -253,8 +260,9 @@ export function registerView(name, fn) {
 }
 
 export async function loadAll() {
-  const [meta, orders, inventory, customParts] = await Promise.all([
+  const [meta, orders, inventory, customParts, softwareTasks, softwareRequests] = await Promise.all([
     api('GET', '/api/meta'), api('GET', '/api/orders'), api('GET', '/api/inventory'), api('GET', '/api/custom-parts'),
+    api('GET', '/api/software-tasks'), api('GET', '/api/software-requests'),
   ]);
   state.user = meta.user;
   state.vendors = meta.vendors || [];
@@ -273,6 +281,13 @@ export async function loadAll() {
   state.inventory = inventory;
   state.customParts = customParts;
   state.columns = meta.columns;
+  state.softwareTasks = softwareTasks;
+  state.softwareRequests = softwareRequests;
+  state.requestStatuses = meta.requestStatuses || {};
+  state.bugSeverities = meta.bugSeverities || [];
+  state.softwareStages = meta.softwareStages || [];
+  state.workTypes = meta.workTypes || [];
+  state.githubConnected = !!meta.githubConnected;
   state.team = meta.team;
   state.onshapeConnected = meta.onshapeConnected;
   state.users = isMentor() ? await api('GET', '/api/users') : [];
@@ -304,7 +319,8 @@ function renderProjectSwitcher() {
 
   const item = (p) => h('li', { role: 'option', class: 'project-opt', tabindex: -1, 'data-id': p.id, 'aria-selected': String(p.id === state.project) },
     h('span', { class: 'project-check', 'aria-hidden': 'true' }, p.id === state.project ? '✓' : ''),
-    h('span', { class: 'project-opt-name' }, p.name));
+    h('span', { class: 'project-opt-name' }, p.name),
+    projectType(p) === 'software' ? h('span', { class: 'project-type-tag' }, 'Software') : null);
   const manage = h('button', { type: 'button', class: 'project-manage', tabindex: -1 }, 'Manage projects…');
   const menu = h('div', { class: 'project-menu' },
     h('ul', { role: 'listbox', 'aria-label': 'Projects' },
@@ -382,8 +398,12 @@ function renderProjectSwitcher() {
 
 export function render() {
   renderProjectSwitcher();
+  const project = currentProject();
+  state.view = viewFor(project, state.view); // e.g. Orders isn't a tab in a software project
+  const tabs = tabsFor(project);
   const pending = state.orders.filter((o) => o.approval === 'pending').length;
   document.querySelectorAll('#tabs button').forEach((b) => {
+    b.hidden = !tabs.includes(b.dataset.view);
     b.classList.toggle('active', b.dataset.view === state.view);
     if (b.dataset.view === 'orders') {
       b.querySelector('.badge')?.remove();
@@ -392,7 +412,10 @@ export function render() {
     // My tasks: how many open board tasks are assigned to you in this project.
     if (b.dataset.view === 'tasks') {
       b.querySelector('.badge')?.remove();
-      const mine = state.customParts.reduce((n, p) => n + (p.tasks || []).filter((t) => t.assigned_to === state.user?.id && !t.done).length, 0);
+      const lastStage = state.softwareStages.at(-1)?.id;
+      const mine = projectType(project) === 'software'
+        ? state.softwareTasks.filter((t) => t.assigned_to === state.user?.id && (t.stage_id == null || t.stage_id !== lastStage)).length
+        : state.customParts.reduce((n, p) => n + (p.tasks || []).filter((t) => t.assigned_to === state.user?.id && !t.done).length, 0);
       if (mine) b.append(h('span', { class: 'badge quiet', title: 'Open tasks assigned to you' }, mine));
     }
   });
@@ -634,6 +657,47 @@ export function setSize(s) {
 }
 
 // ---------------------------------------------------------------------------
+// Project types. EM (electrical/mechanical) projects have everything; Software projects only have the tabs below.
+
+export const PROJECT_TYPE_LABEL = { em: 'EM', software: 'Software' };
+export const TABS_BY_TYPE = { // Software: My tasks lists the software tasks assigned to you
+  em: ['board', 'tasks', 'orders', 'inventory', 'carts', 'budget', 'settings'],
+  software: ['board', 'tasks', 'bugs', 'features', 'settings'],
+};
+export const projectType = (p) => (p?.type && TABS_BY_TYPE[p.type] ? p.type : 'em');
+export const tabsFor = (p) => TABS_BY_TYPE[projectType(p)];
+export const isEmProject = (p = currentProject()) => projectType(p) === 'em';
+
+// The tab to show: the one asked for when this project type has it, otherwise its first tab (the board).
+export function viewFor(p, view) {
+  const tabs = tabsFor(p);
+  return tabs.includes(view) ? view : tabs[0];
+}
+
+// The project on the other side of the board's Software / Mechanical switch: a software project's paired EM
+// project, or the (open) software project paired with an EM project. Null when there is none.
+export function pairedProject(project, projects) {
+  if (!project) return null;
+  if (projectType(project) === 'software') {
+    return projects.find((p) => p.id === project.linked_project_id && projectType(p) === 'em') || null;
+  }
+  return projects.find((p) => projectType(p) === 'software' && p.linked_project_id === project.id && !p.archived) || null;
+}
+
+// The question asked before changing a project's type. Nothing is deleted either way.
+export function typeChangeMessage(p, type) {
+  return type === 'software'
+    ? `Make "${p.name}" a Software project? Its Orders, Inventory, Carts and Budget tabs will be hidden. Nothing is deleted: switch it back to EM to see its orders again.`
+    : `Make "${p.name}" an EM project? It gets the Orders, Inventory, Carts and Budget tabs.`;
+}
+
+// Projects that orders/parts can be moved to from currentId: not the current one, and only EM projects
+// when orders are among them (software projects have no orders).
+export function moveTargets(projects, currentId, { withOrders = false } = {}) {
+  return projects.filter((p) => p.id !== currentId && (!withOrders || projectType(p) === 'em'));
+}
+
+// ---------------------------------------------------------------------------
 // Moving orders and custom parts to another project (mentors)
 
 export const canMoveBetweenProjects = () => isMentor() && state.projects.length > 1;
@@ -649,7 +713,11 @@ export function moveSummary(result, projectLabel) {
 
 // Dialog: pick the project to move these orders / custom parts to. `label` says what is being moved.
 export function openMoveToProject(label, { orderIds = [], partIds = [] }) {
-  const others = state.projects.filter((p) => p.id !== state.project);
+  const others = moveTargets(state.projects, state.project, { withOrders: orderIds.length > 0 });
+  if (!others.length) {
+    toast('There is no other EM project to move orders to. Add one in Settings, Projects.', true);
+    return;
+  }
   const target = h('select', { 'aria-label': 'Move to project' },
     others.filter((p) => !p.archived).map((p) => h('option', { value: p.id }, p.name)),
     others.some((p) => p.archived) ? h('optgroup', { label: 'Archived' }, others.filter((p) => p.archived).map((p) => h('option', { value: p.id }, p.name))) : null);

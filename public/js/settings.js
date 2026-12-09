@@ -2,6 +2,7 @@
 import {
   h, api, money, toCents, fromCents, attempt, state, ROLE_LABEL, refresh, can, isMentor,
   openModal, closeModal, field, toast, prefs, setTheme, setSize, seg, render, currentProject, setProject,
+  PROJECT_TYPE_LABEL, projectType, isEmProject, typeChangeMessage,
 } from './core.js';
 
 function accountCard() {
@@ -102,11 +103,27 @@ function approvalCard() {
 }
 
 // Projects: one per robot or season. Each has its own board, orders, mechanisms and budget; inventory is shared.
+// EM / Software picker used when adding a project and on each project row.
+function typeSelect(value, { disabled = false, label, onchange }) {
+  return h('select', { class: 'project-type', disabled, 'aria-label': label, title: 'Project type', onchange },
+    Object.entries(PROJECT_TYPE_LABEL).map(([v, text]) => h('option', { value: v, selected: v === value }, text)));
+}
+
 function projectsCard() {
   const mentor = isMentor();
   const rows = state.projects.map((p) => h('div', { class: 'project-row' + (p.archived ? ' archived' : '') },
     h('input', { type: 'text', value: p.name, disabled: !mentor, 'aria-label': 'Project name',
       onchange: (e) => attempt(() => api('PATCH', `/api/projects/${p.id}`, { name: e.target.value }), 'Renamed').then(refresh) }),
+    typeSelect(projectType(p), {
+      disabled: !mentor,
+      label: `Type of ${p.name}`,
+      onchange: async (e) => {
+        const type = e.target.value;
+        if (!confirm(typeChangeMessage(p, type))) { e.target.value = projectType(p); return; }
+        if (await attempt(() => api('PATCH', `/api/projects/${p.id}`, { type }), `${p.name} is now ${PROJECT_TYPE_LABEL[type]}`)) refresh();
+        else e.target.value = projectType(p);
+      },
+    }),
     p.id === state.project ? h('span', { class: 'pill' }, 'Open now')
       : h('button', { class: 'btn small', onclick: () => attempt(() => setProject(p.id)) }, 'Open'),
     p.archived ? h('span', { class: 'pill' }, 'Archived') : null,
@@ -120,20 +137,24 @@ function projectsCard() {
 
   const newName = h('input', { type: 'text', placeholder: 'e.g. 2027 Robot', 'aria-label': 'New project name' });
   const copy = h('input', { type: 'checkbox', checked: true });
+  // Only offered from an EM project (it has mechanisms to copy) when the new project is EM too.
+  const copyLabel = h('label', { class: 'check-label', hidden: !isEmProject() }, copy, `Start with the same mechanisms as ${currentProject()?.name || 'this project'}`);
+  const newType = typeSelect('em', { label: 'New project type', onchange: () => { copyLabel.hidden = newType.value !== 'em' || !isEmProject(); } });
   const add = async () => {
     const name = newName.value.trim();
     if (!name) return newName.focus();
-    const created = await attempt(() => api('POST', '/api/projects', { name, copy_mechanisms: copy.checked }), `Added ${name}`);
+    const created = await attempt(() => api('POST', '/api/projects', { name, type: newType.value, copy_mechanisms: copy.checked }), `Added ${name}`);
     if (created) await attempt(() => setProject(created.id));
   };
   newName.addEventListener('keydown', (e) => e.key === 'Enter' && add());
 
   return h('div', { class: 'card' }, h('h3', {}, 'Projects'),
-    h('p', { class: 'note' }, 'One per robot or season. Each project has its own board, orders, mechanisms and budget. Inventory, board stages and the team are shared. Switch projects from the menu next to the logo.'),
+    h('p', { class: 'note' }, 'One per robot, season or team. Each project has its own board, orders, mechanisms and budget. Inventory, board stages and the team are shared. Switch projects from the menu next to the logo.'),
+    h('p', { class: 'note' }, 'EM projects (electrical and mechanical) have every tab. Software projects have the board and My tasks.'),
     rows,
     mentor ? h('div', { class: 'project-add' },
-      h('div', { class: 'mech-row' }, newName, h('button', { class: 'btn primary small', onclick: add }, 'Add project')),
-      h('label', { class: 'check-label' }, copy, `Start with the same mechanisms as ${currentProject()?.name || 'this project'}`)) : null);
+      h('div', { class: 'mech-row' }, newName, newType, h('button', { class: 'btn primary small', onclick: add }, 'Add project')),
+      copyLabel) : null);
 }
 
 function mechanismsCard() {
@@ -143,12 +164,13 @@ function mechanismsCard() {
     h('input', { type: 'text', value: m.name, disabled: !mentor, 'aria-label': 'Name', onchange: (e) => attempt(() => api('PATCH', `/api/mechanisms/${m.id}`, { name: e.target.value })).then(refresh) }),
     h('span', { class: 'note mech-budget' }, m.budget_cents != null ? money(m.budget_cents) : ''),
     mentor ? h('button', { class: 'btn small danger', onclick: async () => {
-      if (!confirm(`Remove "${m.name}"? Parts in it become Unassigned.`)) return;
+      if (!confirm(`Remove "${m.name}"? ${em ? 'Parts' : 'Tasks'} in it become Unassigned.`)) return;
       await attempt(() => api('DELETE', `/api/mechanisms/${m.id}`));
       refresh();
     } }, 'Remove') : null)));
 
-  const newName = h('input', { type: 'text', placeholder: 'New mechanism (e.g. Hood)' });
+  const em = isEmProject();
+  const newName = h('input', { type: 'text', placeholder: em ? 'New mechanism (e.g. Hood)' : 'New subsystem (e.g. Vision)' });
   const newColor = h('input', { type: 'color', value: '#0ea5e9', 'aria-label': 'Color' });
   const add = async () => {
     if (!newName.value.trim()) return;
@@ -157,8 +179,10 @@ function mechanismsCard() {
   };
   newName.addEventListener('keydown', (e) => e.key === 'Enter' && add());
 
-  return h('div', { class: 'card' }, h('h3', {}, `Mechanisms · ${currentProject()?.name || ''}`),
-    h('p', { class: 'note' }, 'Each project has its own mechanisms. Used to group parts and inventory. Set per-mechanism budgets on the Budget tab.'),
+  return h('div', { class: 'card' }, h('h3', {}, `${em ? 'Mechanisms' : 'Subsystems'} · ${currentProject()?.name || ''}`),
+    h('p', { class: 'note' }, em
+      ? 'Each project has its own mechanisms. Used to group parts and inventory. Set per-mechanism budgets on the Budget tab.'
+      : 'The parts of the robot code tasks are filed under (Drivetrain, Vision, Autonomous...). Each software project has its own list.'),
     mechList,
     mentor ? h('div', { class: 'mech-row' }, newColor, newName, h('button', { class: 'btn primary small', onclick: add }, 'Add')) : null);
 }
@@ -180,26 +204,97 @@ function suppliersCard() {
 }
 
 // Manufacturing board columns (stages) and the list of processes offered on custom parts.
-function boardCard() {
-  const cols = state.columns;
-  // Swap two stages, then save every stage's position so the order is unambiguous.
+// Rows for editing a board's stages: color, name, move up/down, remove. base is the API path for the stages.
+function stageRows(list, base, countFor, unit) {
   const swap = async (i, j) => {
-    const order = [...cols];
+    const order = [...list];
     [order[i], order[j]] = [order[j], order[i]];
-    await attempt(() => Promise.all(order.map((c, k) => api('PATCH', `/api/board-columns/${c.id}`, { sort: k }))));
+    await attempt(() => Promise.all(order.map((c, k) => api('PATCH', `${base}/${c.id}`, { sort: k }))));
     refresh();
   };
-  const rows = cols.map((c, i) => h('div', { class: 'mech-row' },
-    h('input', { type: 'color', value: c.color, 'aria-label': 'Color', onchange: (e) => attempt(() => api('PATCH', `/api/board-columns/${c.id}`, { color: e.target.value })).then(refresh) }),
-    h('input', { type: 'text', value: c.name, 'aria-label': 'Stage name', onchange: (e) => attempt(() => api('PATCH', `/api/board-columns/${c.id}`, { name: e.target.value })).then(refresh) }),
+  return list.map((c, i) => h('div', { class: 'mech-row' },
+    h('input', { type: 'color', value: c.color, 'aria-label': 'Color', onchange: (e) => attempt(() => api('PATCH', `${base}/${c.id}`, { color: e.target.value })).then(refresh) }),
+    h('input', { type: 'text', value: c.name, 'aria-label': 'Stage name', onchange: (e) => attempt(() => api('PATCH', `${base}/${c.id}`, { name: e.target.value })).then(refresh) }),
     h('button', { class: 'btn small icon', disabled: i === 0, title: 'Move left', 'aria-label': 'Move earlier', onclick: () => swap(i, i - 1) }, '↑'),
-    h('button', { class: 'btn small icon', disabled: i === cols.length - 1, title: 'Move right', 'aria-label': 'Move later', onclick: () => swap(i, i + 1) }, '↓'),
-    h('button', { class: 'btn small danger', disabled: cols.length === 1, onclick: async () => {
-      const count = state.customParts.filter((p) => p.column_id === c.id).length;
-      if (!confirm(`Remove the "${c.name}" stage?${count ? ` Its ${count} part(s) move to "${cols.find((x) => x.id !== c.id).name}".` : ''}`)) return;
-      await attempt(() => api('DELETE', `/api/board-columns/${c.id}`));
+    h('button', { class: 'btn small icon', disabled: i === list.length - 1, title: 'Move right', 'aria-label': 'Move later', onclick: () => swap(i, i + 1) }, '↓'),
+    h('button', { class: 'btn small danger', disabled: list.length === 1, onclick: async () => {
+      const count = countFor(c);
+      if (!confirm(`Remove the "${c.name}" stage?${count ? ` Its ${count} ${unit}(s) move to "${list.find((x) => x.id !== c.id).name}".` : ''}`)) return;
+      await attempt(() => api('DELETE', `${base}/${c.id}`));
       refresh();
     } }, 'Remove')));
+}
+
+// Stages software tasks move through (shared by every software project). The Backlog is always there, before them.
+function softwareStagesCard() {
+  const list = state.softwareStages;
+  const newName = h('input', { type: 'text', placeholder: 'New stage (e.g. Ready to merge)' });
+  const newColor = h('input', { type: 'color', value: '#64748b', 'aria-label': 'Color' });
+  const add = async () => {
+    if (!newName.value.trim()) return;
+    await attempt(() => api('POST', '/api/software-stages', { name: newName.value.trim(), color: newColor.value }));
+    refresh();
+  };
+  newName.addEventListener('keydown', (e) => e.key === 'Enter' && add());
+  return h('div', { class: 'card' }, h('h3', {}, 'Software board'),
+    h('p', { class: 'note' }, 'Stages software tasks move through, left to right, after the Backlog. The last stage counts as done. Shared by every software project; the manufacturing board has its own stages.'),
+    stageRows(list, '/api/software-stages', (c) => state.softwareTasks.filter((t) => t.stage_id === c.id).length, 'task'),
+    h('div', { class: 'mech-row' }, newColor, newName, h('button', { class: 'btn primary small', onclick: add }, 'Add')));
+}
+
+// A software project's GitHub repository and the EM project it pairs with (mentors edit).
+function softwareProjectCard() {
+  const project = currentProject();
+  const mentor = isMentor();
+  const repo = h('input', { type: 'text', value: project.github_repo || '', disabled: !mentor, spellcheck: false, class: 'mono',
+    placeholder: 'FRCTeam1073-TheForceTeam/Robot2027' });
+  const ems = state.projects.filter((p) => projectType(p) === 'em');
+  const pair = h('select', { disabled: !mentor },
+    h('option', { value: '' }, 'Not paired'),
+    ems.map((p) => h('option', { value: p.id, selected: p.id === project.linked_project_id }, p.name + (p.archived ? ' (archived)' : ''))));
+  const save = async () => {
+    const res = await attempt(() => api('PATCH', `/api/projects/${project.id}`, { github_repo: repo.value, linked_project_id: pair.value ? Number(pair.value) : null }), 'Saved');
+    if (res) { state.github = null; refresh(); }
+  };
+  return h('div', { class: 'card' }, h('h3', {}, 'Repository'),
+    h('p', { class: 'note' }, 'The GitHub repository this project\'s code is in. Each task then shows its branch and pull request: a branch whose name starts with the task number (',
+      h('code', {}, '14-vision-pose'), ' for #14) is linked on its own.'),
+    state.githubConnected ? null : h('p', { class: 'note' }, can('admin')
+      ? 'No GitHub token is saved yet, so only a public repository can be read (60 lookups an hour). Add a read-only token under System, GitHub.'
+      : 'No GitHub token is saved yet, so only a public repository can be read. An admin can add one.'),
+    h('div', { class: 'form' },
+      field('Repository (owner/name or link)', repo, 'full'),
+      field('Paired EM project', pair, 'full'),
+      h('p', { class: 'note full' }, 'The board\'s Software / Mechanical switch jumps between this project and its paired EM project.')),
+    mentor ? h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: save }, 'Save')) : null);
+}
+
+// The team's read-only GitHub token (admins). Never shown again once saved.
+function githubCard() {
+  const token = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'github_pat_…', spellcheck: false });
+  return h('div', { class: 'card' }, h('h3', {}, 'GitHub'),
+    h('p', { class: state.githubConnected ? 'ok-box' : 'note' },
+      state.githubConnected ? 'Connected. Software boards show branches, pull requests and checks.' : 'Not connected. Public repositories still work, with GitHub\'s limit of 60 lookups an hour.'),
+    h('p', { class: 'note' }, 'Create a fine-grained token at ',
+      h('a', { href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noopener' }, 'github.com/settings/personal-access-tokens'),
+      '. Choose the team\'s organization as the owner, pick the robot code repositories, and give it read-only access to Contents, Pull requests, Commit statuses and Checks. Nothing else is needed: this site never changes anything on GitHub. The token stays on this server and is never shown again.'),
+    h('div', { class: 'form' }, field('Token', token, 'full')),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn primary', onclick: async () => {
+        const res = await attempt(() => api('PUT', '/api/github/token', { token: token.value }));
+        if (res) { toast(`Connected to GitHub as ${res.login}`); state.github = null; refresh(); }
+      } }, state.githubConnected ? 'Replace token' : 'Connect'),
+      state.githubConnected ? h('button', { class: 'btn danger', onclick: async () => {
+        if (!confirm('Disconnect GitHub? Private repositories will stop showing branches and pull requests.')) return;
+        await attempt(() => api('DELETE', '/api/github/token'), 'Disconnected');
+        state.github = null;
+        refresh();
+      } }, 'Disconnect') : null));
+}
+
+function boardCard() {
+  const cols = state.columns;
+  const rows = stageRows(cols, '/api/board-columns', (c) => state.customParts.filter((p) => p.column_id === c.id).length, 'part');
 
   const newName = h('input', { type: 'text', placeholder: 'New stage (e.g. Powder coat)' });
   const newColor = h('input', { type: 'color', value: '#64748b', 'aria-label': 'Color' });
@@ -302,10 +397,12 @@ const SETTINGS_SECTIONS = [
     { id: 'account', label: 'Account', cards: () => [accountCard()] },
     { id: 'appearance', label: 'Appearance', cards: () => [appearanceCard()] },
   ] },
-  { group: 'Robot', items: [
+  { group: 'Project', items: [
     { id: 'projects', label: 'Projects', cards: () => [projectsCard()] },
-    { id: 'mechanisms', label: 'Mechanisms', title: () => `Mechanisms for ${currentProject()?.name || 'this project'}`, cards: () => [mechanismsCard()] },
-    { id: 'board', label: 'Board stages', show: isMentor, cards: () => [boardCard()] },
+    { id: 'software', label: 'GitHub repository', show: () => !isEmProject(), title: () => `GitHub for ${currentProject()?.name || 'this project'}`, cards: () => [softwareProjectCard()] },
+    { id: 'mechanisms', label: 'Mechanisms', labelFn: () => (isEmProject() ? 'Mechanisms' : 'Subsystems'),
+      title: () => `${isEmProject() ? 'Mechanisms' : 'Subsystems'} for ${currentProject()?.name || 'this project'}`, cards: () => [mechanismsCard()] },
+    { id: 'board', label: 'Board stages', show: isMentor, cards: () => [isEmProject() ? boardCard() : softwareStagesCard()] },
   ] },
   { group: 'Team', items: [
     { id: 'team', label: 'Members', show: isMentor, cards: () => [teamCard()] },
@@ -316,6 +413,7 @@ const SETTINGS_SECTIONS = [
   ] },
   { group: 'System', items: [
     { id: 'onshape', label: 'Onshape', show: () => can('admin'), cards: () => [onshapeCard()] },
+    { id: 'github', label: 'GitHub', show: () => can('admin'), cards: () => [githubCard()] },
     { id: 'backup', label: 'Backup', show: () => can('admin'), cards: () => [backupCard()] },
   ] },
 ];
@@ -333,11 +431,11 @@ export function renderSettings() {
       g.items.map((s) => h('button', {
         type: 'button', class: 'settings-nav-item' + (s === current ? ' active' : ''), 'aria-current': s === current ? 'page' : null,
         onclick: () => { prefs.set('settingsSection', s.id); render(); },
-      }, s.label)))));
+      }, s.labelFn?.() || s.label)))));
 
   return h('div', { class: 'settings-layout' },
     nav,
     h('div', { class: 'settings-content' },
-      h('h1', { class: 'settings-title' }, current.title?.() || current.label),
+      h('h1', { class: 'settings-title' }, current.title?.() || current.labelFn?.() || current.label),
       current.cards()));
 }
