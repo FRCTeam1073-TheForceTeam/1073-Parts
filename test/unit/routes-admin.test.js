@@ -137,6 +137,33 @@ describe('accounts', () => {
     assert.equal(res.status, 404);
   });
 
+  it('saves your subgroup and returns it with your account', async () => {
+    const res = await h.call('PATCH', '/api/me', { user: student, body: { subgroup: 'software' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.user.subgroup, 'software');
+    assert.deepEqual(h.state.calls.filter((c) => c.op === 'updateUser').at(-1).args, [student.id, { subgroup: 'software' }]);
+  });
+
+  it('clears your subgroup when it is sent empty', async () => {
+    const res = await h.call('PATCH', '/api/me', { user: student, body: { subgroup: '' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.user.subgroup, null);
+  });
+
+  it('refuses a subgroup that does not exist and changes nothing', async () => {
+    const before = h.state.calls.length;
+    const res = await h.call('PATCH', '/api/me', { user: student, body: { subgroup: 'electrical', display_name: 'Changed' } });
+    assert.equal(res.status, 400);
+    assert.equal(res.json.error, 'Pick Mechanical or Software as your subgroup.');
+    assert.equal(h.state.calls.length, before);
+  });
+
+  it('leaves your subgroup alone when the save does not mention it', async () => {
+    await h.call('PATCH', '/api/me', { user: student, body: { subgroup: 'mechanical' } });
+    const res = await h.call('PATCH', '/api/me', { user: student, body: { display_name: student.display_name } });
+    assert.equal(res.json.user.subgroup, 'mechanical');
+  });
+
   it('checks the current password before changing your own password', async () => {
     const wrong = await h.call('PATCH', '/api/me', { user: admin, body: { current_password: 'nope', new_password: 'another long pw' } });
     assert.equal(wrong.status, 400);

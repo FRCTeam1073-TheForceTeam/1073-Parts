@@ -46,8 +46,8 @@ test('projectCounts counts only that project\'s orders and custom parts', () => 
   makeOrder(t.data);
   makePart(t.data, column);
   makeOrder(t.data, { project_id: other.id });
-  assert.deepEqual(t.data.projectCounts(home.id), { orders: 2, parts: 1 });
-  assert.deepEqual(t.data.projectCounts(other.id), { orders: 1, parts: 0 });
+  assert.deepEqual(t.data.projectCounts(home.id), { orders: 2, parts: 1, software: 0 });
+  assert.deepEqual(t.data.projectCounts(other.id), { orders: 1, parts: 0, software: 0 });
 });
 
 test('copyMechanisms gives a new project the same names and colors, without budgets', () => {

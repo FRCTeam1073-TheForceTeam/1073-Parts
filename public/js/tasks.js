@@ -37,22 +37,34 @@ async function toggle(entry, done) {
   render();
 }
 
+// One task. On a wide screen the part, stage and process sit in columns under the page's header; on a narrow one
+// they're hidden and the one-line summary under the task (.mt-narrow) shows instead.
 function taskRow(entry, columns) {
   const { task, part } = entry;
   const m = mechById(part.mechanism_id);
-  const stageName = columns.find((c) => c.id === entry.stage)?.name || '';
+  const stage = columns.find((c) => c.id === entry.stage);
   const overdue = !task.done && part.due_date && part.due_date < today();
+  const partLink = () => h('button', { type: 'button', class: 'linkish mytask-part', title: 'Open this part', onclick: () => openCustomPartModal(part) }, part.name);
   return h('li', { class: 'mytask' + (task.done ? ' done' : '') },
     h('input', { type: 'checkbox', checked: !!task.done, 'aria-label': `Done: ${task.text}`, onchange: (e) => toggle(entry, e.target.checked) }),
     h('div', { class: 'mytask-main' },
       h('div', { class: 'mytask-text' }, task.text),
-      h('div', { class: 'mytask-meta' },
+      h('div', { class: 'mytask-meta mt-narrow' },
         m ? h('span', { class: 'dot', style: { background: m.color }, title: m.name }) : null,
-        h('button', { type: 'button', class: 'linkish mytask-part', title: 'Open this part', onclick: () => openCustomPartModal(part) }, part.name),
-        h('span', {}, stageName),
+        partLink(),
+        h('span', {}, stage?.name || ''),
         part.process ? h('span', {}, part.process) : null)),
+    h('span', { class: 'mt-cell mt-part' }, m ? h('span', { class: 'dot', style: { background: m.color }, title: m.name }) : null, partLink()),
+    h('span', { class: 'mt-cell' }, stage ? [h('span', { class: 'dot', style: { background: stage.color } }), stage.name] : '—'),
+    h('span', { class: `mt-cell${part.process ? '' : ' none'}` }, part.process || '—'),
     part.due_date ? h('span', { class: 'mytask-due' + (overdue ? ' overdue' : '') },
-      `${overdue ? 'Overdue · ' : 'Due '}${new Date(part.due_date + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`) : null);
+      `${overdue ? 'Overdue · ' : 'Due '}${new Date(part.due_date + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`)
+      : h('span', { class: 'mytask-due none' }, '—'));
+}
+
+// Column labels for taskRow(), shown once above the sections on a wide screen.
+export function myTasksHead(labels) {
+  return h('div', { class: 'mytasks-cols', 'aria-hidden': 'true' }, labels.map((l) => h('span', {}, l)));
 }
 
 function section(title, hint, entries, columns) {
@@ -76,18 +88,19 @@ export function renderMyTasks() {
     stat('Done', groups.done.length));
 
   const toolbar = h('div', { class: 'toolbar' },
-    h('h2', { class: 'page-title' }, 'My tasks'),
+    h('h2', { class: 'page-title' }, 'My Tasks'),
     h('div', { class: 'grow' }),
     groups.done.length ? h('label', { class: 'check-label' },
       h('input', { type: 'checkbox', checked: showDone, onchange: (e) => { prefs.set('myTasksShowDone', e.target.checked); render(); } }),
       'Show done') : null);
 
   if (!open && !groups.done.length) {
-    return h('div', {}, toolbar, h('div', { class: 'empty' },
+    return h('div', { class: 'mytasks mytasks-mech' }, toolbar, h('div', { class: 'empty' },
       'Nothing assigned to you yet. Tasks are added in a custom part\'s checklist on the Board; pick a person next to a task to assign it.'));
   }
-  return h('div', { class: 'mytasks' }, toolbar, stats,
+  return h('div', { class: 'mytasks mytasks-mech' }, toolbar, stats,
     open ? null : h('div', { class: 'empty' }, `All caught up: ${plural(groups.done.length, 'task')} done.`),
+    open || showDone ? myTasksHead(['', 'Task', 'Part', 'Stage', 'Process', 'Due']) : null,
     section('Now', 'For the stage each part is in', groups.now, columns),
     section('Earlier stages', 'Still open, but the part has moved on', groups.behind, columns),
     section('Coming up', 'For stages the part hasn\'t reached yet', groups.later, columns),

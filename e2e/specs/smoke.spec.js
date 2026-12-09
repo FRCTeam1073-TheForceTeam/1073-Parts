@@ -23,6 +23,7 @@ test('signing out returns to the sign-in form', async ({ anonPage }) => {
   await anonPage.getByRole('button', { name: 'Sign in' }).click();
   await expect(anonPage.getByRole('banner').getByText(ACCOUNTS.student.display_name)).toBeVisible();
 
-  await anonPage.getByRole('button', { name: 'Sign out' }).click();
+  await anonPage.getByRole('button', { name: /^Account menu/ }).click();
+  await anonPage.getByRole('menuitem', { name: 'Sign out' }).click();
   await expect(anonPage.getByLabel('Username', { exact: true })).toBeVisible();
 });

@@ -1,7 +1,7 @@
 // Add/edit dialog for custom (made in-house) parts.
 import {
   h, fill, api, toast, attempt, state, PRIORITIES, openModal, closeModal, refresh, render, field,
-  isMentor, processList, photoPicker, canMoveBetweenProjects, openMoveToProject,
+  isMentor, processList, photoPicker, canMoveBetweenProjects, openMoveToProject, markNew, dragLeft,
 } from './core.js';
 import { openViewer, isViewable, renderThumbnail } from './viewer.js';
 import { stageOf, taskCounts } from './board.js';
@@ -62,7 +62,7 @@ function filesSection(existing, onUploaded) {
     e.preventDefault();
     box.classList.add('over');
   });
-  box.addEventListener('dragleave', () => box.classList.remove('over'));
+  box.addEventListener('dragleave', (e) => { if (dragLeft(box, e)) box.classList.remove('over'); });
   box.addEventListener('drop', (e) => {
     e.preventDefault();
     box.classList.remove('over');
@@ -280,13 +280,14 @@ export function openCustomPartModal(existing = null, seed = {}) {
     const ok = await attempt(() => (existing ? api('PATCH', `/api/custom-parts/${existing.id}`, data) : api('POST', '/api/custom-parts', data)),
       existing ? 'Saved' : 'Custom part added');
     if (!ok) return;
+    if (!existing && ok.id) markNew(`custom-${ok.id}`);
     closeModal();
     refresh();
   }
 
   openModal(existing ? 'Edit custom part' : 'Add custom part', body, [
     existing && canDeleteCustom(existing) ? h('button', { class: 'btn danger', style: { marginRight: 'auto' }, onclick: async () => {
-      if (!confirm(`Delete "${existing.name}"? This cannot be undone.`)) return;
+      if (!confirm(`Delete "${existing.name}"? You can undo this right after with Ctrl+Z (⌘Z on a Mac).`)) return;
       const ok = await attempt(() => api('DELETE', `/api/custom-parts/${existing.id}`), 'Part deleted');
       if (!ok) return;
       closeModal();

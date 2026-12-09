@@ -1,0 +1,15 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "parts-dev",
+      "runtimeExecutable": "/opt/homebrew/bin/node",
+      "runtimeArgs": [
+        "--disable-warning=ExperimentalWarning",
+        "--watch",
+        "server/index.js"
+      ],
+      "port": 3000
+    }
+  ]
+}

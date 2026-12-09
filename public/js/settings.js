@@ -1,22 +1,27 @@
 // Settings tab: your account, team members, approval rules, mechanisms, suppliers.
 import {
   h, api, money, toCents, fromCents, attempt, state, ROLE_LABEL, refresh, can, isMentor,
-  openModal, closeModal, field, toast, prefs, setTheme, setSize, seg, render, currentProject, setProject,
+  openModal, closeModal, field, toast, prefs, setTheme, setSize, seg, render, currentProject, setProject, WORKSPACES, NEW_SHORTCUT,
 } from './core.js';
 
 function accountCard() {
   const name = h('input', { type: 'text', value: state.user.display_name });
   const current = h('input', { type: 'password', autocomplete: 'current-password' });
   const next = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'At least 8 characters' });
+  const subgroup = h('select', {},
+    h('option', { value: '', selected: !state.user.subgroup }, 'Not set (open where I left off)'),
+    WORKSPACES.map(([v, l]) => h('option', { value: v, selected: state.user.subgroup === v }, l)));
   return h('div', { class: 'card' },
     h('h3', {}, 'My account'),
     h('p', { class: 'note' }, `Signed in as ${state.user.username} · ${ROLE_LABEL[state.user.role]}`),
     h('div', { class: 'form' },
       field('Display name', name, 'full'),
+      h('label', { class: 'field full' }, h('span', {}, 'Subgroup'), subgroup,
+        h('span', { class: 'field-hint' }, 'The side the app opens on when you open the link or sign in. You can still switch sides any time.')),
       field('Current password', current),
       field('New password', next)),
     h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: async () => {
-      const body = { display_name: name.value.trim() };
+      const body = { display_name: name.value.trim(), subgroup: subgroup.value || null };
       if (next.value) Object.assign(body, { current_password: current.value, new_password: next.value });
       const ok = await attempt(() => api('PATCH', '/api/me', body), next.value ? 'Password changed' : 'Saved');
       if (ok) refresh();
@@ -82,7 +87,7 @@ function addUserModal() {
 function teamCard() {
   return h('div', { class: 'card wide' },
     h('div', { class: 'row between' }, h('h3', {}, 'Team members'),
-      can('admin') ? h('button', { class: 'btn primary small', onclick: addUserModal }, '+ Add member') : null),
+      can('admin') ? h('button', { class: 'btn primary small', ...NEW_SHORTCUT, onclick: addUserModal }, '+ Add member') : null),
     h('table', { class: 'plain' }, h('tbody', {}, state.users.map(userRow))));
 }
 
@@ -118,7 +123,7 @@ function projectsCard() {
       if (await attempt(() => api('DELETE', `/api/projects/${p.id}`), 'Project deleted')) refresh();
     } }, 'Delete') : null));
 
-  const newName = h('input', { type: 'text', placeholder: 'e.g. 2027 Robot', 'aria-label': 'New project name' });
+  const newName = h('input', { type: 'text', placeholder: 'e.g. 2027 Robot', 'aria-label': 'New project name', ...NEW_SHORTCUT });
   const copy = h('input', { type: 'checkbox', checked: true });
   const add = async () => {
     const name = newName.value.trim();
@@ -148,7 +153,7 @@ function mechanismsCard() {
       refresh();
     } }, 'Remove') : null)));
 
-  const newName = h('input', { type: 'text', placeholder: 'New mechanism (e.g. Hood)' });
+  const newName = h('input', { type: 'text', placeholder: 'New mechanism (e.g. Hood)', ...NEW_SHORTCUT });
   const newColor = h('input', { type: 'color', value: '#0ea5e9', 'aria-label': 'Color' });
   const add = async () => {
     if (!newName.value.trim()) return;
@@ -201,7 +206,7 @@ function boardCard() {
       refresh();
     } }, 'Remove')));
 
-  const newName = h('input', { type: 'text', placeholder: 'New stage (e.g. Powder coat)' });
+  const newName = h('input', { type: 'text', placeholder: 'New stage (e.g. Powder coat)', ...NEW_SHORTCUT });
   const newColor = h('input', { type: 'color', value: '#64748b', 'aria-label': 'Color' });
   const add = async () => {
     if (!newName.value.trim()) return;
@@ -220,6 +225,66 @@ function boardCard() {
       await attempt(() => api('PUT', '/api/settings', { processes: processes.value.split('\n').map((p) => p.trim()).filter(Boolean).join('\n') }), 'Saved');
       refresh();
     } }, 'Save processes')));
+}
+
+// ---------------------------------------------------------------------------
+// Software settings. Mentors change them; everyone else can see them.
+
+// This project's code repository (makes branches and PRs clickable) and the branch pull requests merge into.
+function swRepoCard() {
+  const project = currentProject();
+  const mentor = isMentor();
+  const repo = h('input', { type: 'url', value: project?.repo_url || '', disabled: !mentor, placeholder: 'https://github.com/your-team/2027-robot-code' });
+  const main = h('input', { type: 'text', value: state.settings.software_main_branch || 'main', disabled: !mentor, placeholder: 'main', spellcheck: false });
+  return h('div', { class: 'card' },
+    h('h3', {}, `Code repository · ${project?.name || ''}`),
+    h('p', { class: 'note' }, 'Branch names and pull request numbers on the software board link here. Each project (season) can have its own repository.'),
+    field('Repository link', repo),
+    field('Main branch', main),
+    h('p', { class: 'note' }, `The branch pull requests merge into. Merged pull requests read "Merged into ${state.settings.software_main_branch || 'main'}".`),
+    mentor ? h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: async () => {
+      const ok = await attempt(() => Promise.all([
+        api('PATCH', `/api/projects/${project.id}`, { repo_url: repo.value }),
+        api('PUT', '/api/settings', { software_main_branch: main.value }),
+      ]), 'Saved');
+      if (ok) refresh();
+    } }, 'Save')) : null);
+}
+
+// Subsystems offered on software tasks, bugs and feature requests (the software side's version of mechanisms).
+function swSubsystemsCard() {
+  const mentor = isMentor();
+  const subsystems = h('textarea', { rows: 9, disabled: !mentor }, state.settings.software_subsystems || '');
+  return h('div', { class: 'card' }, h('h3', {}, 'Subsystems'),
+    h('p', { class: 'note' }, 'Offered on software tasks, bugs and feature requests, and used to filter the board. Shared by every project.'),
+    field('One per line', subsystems),
+    mentor ? h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: async () => {
+      const value = subsystems.value.split('\n').map((x) => x.trim()).filter(Boolean).join('\n');
+      await attempt(() => api('PUT', '/api/settings', { software_subsystems: value }), 'Saved');
+      refresh();
+    } }, 'Save subsystems')) : null);
+}
+
+// The software board's stages: rename and recolor them. Which stages exist, and their order, are fixed.
+function swStagesCard() {
+  const stages = state.software.stages;
+  const save = (key, change) => {
+    const all = Object.fromEntries(stages.map((s) => [s.key, { name: s.name, color: s.color }]));
+    all[key] = { ...all[key], ...change };
+    return attempt(() => api('PUT', '/api/settings', { software_stages: all })).then(refresh);
+  };
+  const rows = stages.map((s, i) => h('div', { class: 'mech-row' },
+    h('span', { class: 'stage-step', 'aria-hidden': 'true' }, String(i + 1)),
+    h('input', { type: 'color', value: s.color, 'aria-label': `${s.name} color`, onchange: (e) => save(s.key, { color: e.target.value }) }),
+    h('input', { type: 'text', value: s.name, maxlength: 30, 'aria-label': 'Stage name', onchange: (e) => save(s.key, { name: e.target.value }) })));
+  return h('div', { class: 'card' }, h('h3', {}, 'Software board'),
+    h('p', { class: 'note' }, 'Stages tasks move through, left to right. Rename or recolor them; the order stays fixed because tasks wait for a reviewer in the fourth stage and the last stage counts as done.'),
+    rows,
+    h('div', { class: 'row' }, h('button', { class: 'btn', onclick: async () => {
+      if (!confirm('Put every stage back to its original name and color?')) return;
+      await attempt(() => api('PUT', '/api/settings', { software_stages: '' }), 'Stages reset');
+      refresh();
+    } }, 'Reset to defaults')));
 }
 
 // Admins connect the team's Onshape account so BOMs load straight from a document link.
@@ -261,7 +326,7 @@ function vendorsCard() {
       await attempt(() => api('DELETE', `/api/vendors/${v.id}`));
       refresh();
     } }, 'Remove') : null));
-  const name = h('input', { type: 'text', placeholder: 'Vendor name (e.g. Misumi, Amazon, local metal shop)' });
+  const name = h('input', { type: 'text', placeholder: 'Vendor name (e.g. Misumi, Amazon, local metal shop)', ...NEW_SHORTCUT });
   const site = h('input', { type: 'url', placeholder: 'Website (optional)' });
   const add = async () => {
     if (!name.value.trim()) return name.focus();
@@ -296,48 +361,62 @@ function backupCard() {
 }
 
 // Settings: a side menu of sections (grouped by what they're about) and one section shown at a time.
-// Each section is made of the cards above; only sections this person may use are listed.
+// Each section is made of the cards above; only sections this person may use are listed. The Mechanical and
+// Software groups (`side`) hold each side's own tabs.
 const SETTINGS_SECTIONS = [
   { group: 'You', items: [
     { id: 'account', label: 'Account', cards: () => [accountCard()] },
     { id: 'appearance', label: 'Appearance', cards: () => [appearanceCard()] },
   ] },
-  { group: 'Robot', items: [
+  { group: 'Team', items: [
     { id: 'projects', label: 'Projects', cards: () => [projectsCard()] },
+    { id: 'team', label: 'Members', show: isMentor, cards: () => [teamCard()] },
+  ] },
+  { group: 'Mechanical', side: 'mechanical', items: [
     { id: 'mechanisms', label: 'Mechanisms', title: () => `Mechanisms for ${currentProject()?.name || 'this project'}`, cards: () => [mechanismsCard()] },
     { id: 'board', label: 'Board stages', show: isMentor, cards: () => [boardCard()] },
-  ] },
-  { group: 'Team', items: [
-    { id: 'team', label: 'Members', show: isMentor, cards: () => [teamCard()] },
     { id: 'approvals', label: 'Approvals', show: isMentor, cards: () => [approvalCard()] },
-  ] },
-  { group: 'Buying', items: [
     { id: 'suppliers', label: 'Suppliers', cards: () => [suppliersCard(), vendorsCard()] },
+    { id: 'onshape', label: 'Onshape', show: () => can('admin'), cards: () => [onshapeCard()] },
+  ] },
+  { group: 'Software', side: 'software', items: [
+    { id: 'sw-repo', label: 'Repository', cards: () => [swRepoCard()] },
+    { id: 'sw-subsystems', label: 'Subsystems', cards: () => [swSubsystemsCard()] },
+    { id: 'sw-stages', label: 'Board stages', show: isMentor, title: () => 'Software board stages', cards: () => [swStagesCard()] },
   ] },
   { group: 'System', items: [
-    { id: 'onshape', label: 'Onshape', show: () => can('admin'), cards: () => [onshapeCard()] },
     { id: 'backup', label: 'Backup', show: () => can('admin'), cards: () => [backupCard()] },
   ] },
 ];
+// Section ids from before the menu was split, so a saved choice still opens the right place.
+const RENAMED_SECTIONS = { software: 'sw-repo' };
+
+let lastSection = null;
 
 export function renderSettings() {
   const groups = SETTINGS_SECTIONS
     .map((g) => ({ ...g, items: g.items.filter((s) => !s.show || s.show()) }))
     .filter((g) => g.items.length);
   const all = groups.flatMap((g) => g.items);
-  const current = all.find((s) => s.id === prefs.get('settingsSection', 'account')) || all[0];
+  const saved = prefs.get('settingsSection', 'account');
+  const current = all.find((s) => s.id === (RENAMED_SECTIONS[saved] || saved)) || all[0];
 
   const nav = h('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' },
-    groups.map((g) => h('div', { class: 'settings-nav-group' },
+    groups.map((g) => h('div', { class: 'settings-nav-group' + (g.side ? ` side side-${g.side}` : '') },
       h('div', { class: 'settings-nav-title' }, g.group),
       g.items.map((s) => h('button', {
         type: 'button', class: 'settings-nav-item' + (s === current ? ' active' : ''), 'aria-current': s === current ? 'page' : null,
+        // Both sides have a "Board stages", so screen readers hear which side each one is for.
+        'aria-label': g.side ? `${g.group}: ${s.label}` : null,
         onclick: () => { prefs.set('settingsSection', s.id); render(); },
       }, s.label)))));
 
+  // Switching sections fades the new one in; redraws of the same section (after a save) don't.
+  const switched = lastSection !== null && lastSection !== current.id;
+  lastSection = current.id;
   return h('div', { class: 'settings-layout' },
     nav,
-    h('div', { class: 'settings-content' },
+    h('div', { class: 'settings-content' + (switched ? ' view-enter' : '') },
       h('h1', { class: 'settings-title' }, current.title?.() || current.label),
       current.cards()));
 }

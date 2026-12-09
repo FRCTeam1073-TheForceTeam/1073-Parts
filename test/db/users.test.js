@@ -72,3 +72,12 @@ test('listTeam lists only active accounts, by name', () => {
   makeUser(t.data, { display_name: 'Gone', disabled: 1 });
   assert.deepEqual(t.data.listTeam().map((u) => u.display_name), ['Al', 'bea']);
 });
+
+test('updateUser saves and clears a subgroup', () => {
+  const u = makeUser(t.data, { display_name: 'Sub' });
+  assert.equal(t.data.getUser(u.id).subgroup, null);
+  t.data.updateUser(u.id, { subgroup: 'software' });
+  assert.equal(t.data.getUser(u.id).subgroup, 'software');
+  t.data.updateUser(u.id, { subgroup: null });
+  assert.equal(t.data.getUser(u.id).subgroup, null);
+});

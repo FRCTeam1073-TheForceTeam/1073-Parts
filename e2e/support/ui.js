@@ -1,10 +1,16 @@
 // Small page helpers shared by the workflow specs. They only find things the way a user would.
 import { expect } from '@playwright/test';
 
-// Nav buttons can carry a badge (e.g. "Orders1"), so match the start of the label.
+// Nav buttons can carry a badge (e.g. "Orders1"), so match the start of the label. On a phone the tabs that don't
+// fit the bottom bar are in its More menu, so open that first when the tab itself isn't showing.
 export async function openTab(page, name) {
   await page.goto('/');
-  await page.getByRole('navigation').getByRole('button', { name: new RegExp(`^${name}`) }).click();
+  await expect(page.locator('#view > *')).not.toHaveCount(0);
+  const nav = page.getByRole('navigation');
+  const tab = nav.getByRole('button', { name: new RegExp(`^${name}`) });
+  if (await tab.isVisible()) return tab.click();
+  await nav.getByRole('button', { name: 'More' }).click();
+  await nav.getByRole('menuitem', { name: new RegExp(`^${name}`) }).click();
 }
 
 // Playwright has no getByDisplayValue for this, so read the values and check them.

@@ -24,7 +24,17 @@ export function validatePassword(password) {
 }
 
 export function publicUser(u) {
-  return u && { id: u.id, username: u.username, display_name: u.display_name, role: u.role, disabled: !!u.disabled, created_at: u.created_at };
+  return u && { id: u.id, username: u.username, display_name: u.display_name, role: u.role, disabled: !!u.disabled,
+    subgroup: u.subgroup ?? null, created_at: u.created_at };
+}
+
+// The subgroups someone can belong to. Theirs decides which side of the app opens when they open it.
+export const SUBGROUPS = ['mechanical', 'software'];
+
+// A subgroup from a request: 'mechanical' or 'software', or null (empty) to clear it. Undefined means invalid.
+export function subgroupValue(value) {
+  if (value == null || value === '') return null;
+  return SUBGROUPS.includes(value) ? value : undefined;
 }
 
 const rank = (role) => ROLES.indexOf(role);

@@ -1,8 +1,7 @@
 // Inventory tab: what's on the shelf, minimums, and restocking.
 import {
-  h, api, money, plural, attempt, toast, prefs, state, supplierName, supplierPill, mechById, mechLabel,
-  isLowStock, openOrdersFor, openModal, closeModal, refresh, render, seg, groupItems,
-  rerenderKeepingFocus, stat, STATUS_LABEL,
+  h, api, money, plural, attempt, toast, prefs, state, supplierName, supplierPill, mechById, mechLabel, isLowStock,
+  openOrdersFor, openModal, closeModal, refresh, render, groupItems, stat, STATUS_LABEL, filterBox, NEW_SHORTCUT,
 } from './core.js';
 import { openItemModal } from './item-modal.js';
 
@@ -16,20 +15,20 @@ export function renderInventory() {
   const low = state.inventory.filter(isLowStock);
   const lowNotOrdered = low.filter((i) => !openOrdersFor(i).length);
 
-  const toolbar = h('div', { class: 'toolbar' },
-    h('input', { type: 'search', placeholder: 'Search inventory…', value: ui.invQuery, oninput: (e) => { ui.invQuery = e.target.value; rerenderKeepingFocus(e.target); } }),
+  const toolbar = h('div', { class: 'toolbar' }, h('div', { class: 'toolbar-filters' },
     h('label', { class: 'check-label' },
       h('input', { type: 'checkbox', checked: ui.invLowOnly, onchange: (e) => { ui.invLowOnly = e.target.checked; render(); } }),
       `Below minimum only (${low.length})`),
-    h('div', { class: 'grow' }),
-    h('span', { class: 'label' }, 'Group'),
-    seg([['none', 'None'], ['mechanism', 'Mechanism'], ['supplier', 'Supplier'], ['location', 'Location']], ui.invGroup, (v) => {
-      ui.invGroup = v;
-      prefs.set('invGroup', v);
+    h('select', { 'aria-label': 'Group by', onchange: (e) => {
+      ui.invGroup = e.target.value;
+      prefs.set('invGroup', ui.invGroup);
       render();
-    }),
-    lowNotOrdered.length ? h('button', { class: 'btn', onclick: () => openReorderModal() }, `Reorder low stock (${lowNotOrdered.length})`) : null,
-    h('button', { class: 'btn primary', onclick: () => openItemModal('inventory') }, '+ Add to inventory'),
+    } }, [['none', 'No grouping'], ['mechanism', 'By mechanism'], ['supplier', 'By supplier'], ['location', 'By location']].map(([v, l]) =>
+      h('option', { value: v, selected: ui.invGroup === v }, l)))),
+    h('div', { class: 'toolbar-actions' },
+      filterBox({ label: 'Search inventory', value: ui.invQuery, onInput: (v) => { ui.invQuery = v; } }),
+      lowNotOrdered.length ? h('button', { class: 'btn', onclick: () => openReorderModal() }, `Reorder low stock (${lowNotOrdered.length})`) : null,
+      h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openItemModal('inventory') }, '+ Add to inventory')),
   );
 
   const stats = h('div', { class: 'stats' },
@@ -44,7 +43,7 @@ export function renderInventory() {
       g.label == null ? null : h('div', { class: 'group-head' },
         h('h3', {}, h('span', { class: 'dot', style: { background: g.color } }), g.label),
         h('span', { class: 'meta' }, plural(g.items.length, 'item'))),
-      h('table', {},
+      h('table', { class: 'stack-table inv-table' },
         h('thead', {}, h('tr', {}, h('th', { class: 'w-thumb' }), h('th', {}, 'Item'), h('th', { class: 'hide-sm w-sup' }, 'Supplier'),
           h('th', { class: 'hide-sm w-mech' }, 'Location'), h('th', { class: 'num w-onhand' }, 'On hand'), h('th', { class: 'num w-qty hide-sm' }, 'Min'),
           h('th', { class: 'w-open' }, 'Open orders'), h('th', { class: 'w-edit' }))),
@@ -64,20 +63,20 @@ function inventoryRow(i) {
     i.quantity = quantity;
     render();
   };
-  return h('tr', { class: low ? 'low' : '' },
+  return h('tr', { class: low ? 'low' : '', 'data-anim': `inventory-${i.id}` },
     h('td', { class: 'thumb' }, i.image ? h('img', { src: i.image, alt: '', loading: 'lazy' }) : h('div', { class: 'thumb-ph' })),
-    h('td', {},
+    h('td', { class: 'st-main' },
       h('div', { class: 'part-name' }, i.url ? h('a', { href: i.url, target: '_blank', rel: 'noopener' }, i.name) : i.name,
         low ? [' ', h('span', { class: 'pill low-pill' }, 'Low')] : null),
       h('div', { class: 'part-sub' }, [i.sku, mechLabel(mechById(i.mechanism_id)), i.notes].filter(Boolean).join(' · '))),
     h('td', { class: 'hide-sm' }, supplierPill(i.supplier)),
     h('td', { class: 'hide-sm' }, i.location || '—'),
-    h('td', { class: 'num' }, h('span', { class: 'qty-ctl' },
+    h('td', { class: 'num st-qty' }, h('span', { class: 'qty-ctl' },
       h('button', { class: 'btn icon small', onclick: () => bump(-1), title: 'Use one', 'aria-label': 'Use one' }, '−'),
       h('span', { class: 'n' + (i.quantity <= 0 ? ' zero' : low ? ' lowq' : '') }, i.quantity),
       h('button', { class: 'btn icon small', onclick: () => bump(1), title: 'Add one', 'aria-label': 'Add one' }, '+'))),
     h('td', { class: 'num hide-sm' }, i.min_quantity || '—'),
-    h('td', {}, open.length
+    h('td', { class: 'st-open' }, open.length
       ? open.map((o) => h('span', { class: 'pill', title: o.name }, `${o.quantity} ${o.approval === 'pending' ? 'awaiting approval' : STATUS_LABEL[o.status].toLowerCase()}`))
       : h('button', { class: 'btn small', onclick: () => openItemModal('order', null, i) }, 'Order more')),
     h('td', { class: 'actions' }, h('button', { class: 'btn small', onclick: () => openItemModal('inventory', i) }, 'Edit')));

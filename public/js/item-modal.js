@@ -3,7 +3,7 @@ import {
   h, fill, api, money, toCents, fromCents, toast, prefs, state, STATUS_LABEL, PRIORITIES,
   supplierByKey, supplierName, variantUrl, inventoryFor, stockPill, openModal, closeModal, refresh,
   isMentor, approvalRequired, field, canEditOrder, photoPicker, mechById, mechLabel,
-  canMoveBetweenProjects, openMoveToProject,
+  canMoveBetweenProjects, openMoveToProject, markNew,
 } from './core.js';
 import { rejectRequest } from './orders.js';
 
@@ -558,6 +558,10 @@ export function openItemModal(mode, existing = null, seed = null) {
       const base = isOrder ? '/api/orders' : '/api/inventory';
       let saved = existing ? await api('PATCH', `${base}/${existing.id}`, data) : await api('POST', base, data);
       if (after) saved = await after(saved);
+      if (!existing && saved?.id) {
+        if (isOrder) markNew(`order-${saved.id}`, `cots-${saved.id}`);
+        else markNew(`inventory-${saved.id}`);
+      }
       closeModal();
       toast(after ? 'Approved' : isOrder && saved.approval === 'pending' ? 'Sent to a mentor for approval' : existing ? 'Saved' : isOrder ? 'Part added' : 'Added to inventory');
       refresh();
@@ -571,7 +575,7 @@ export function openItemModal(mode, existing = null, seed = null) {
   saveBtn = readOnly ? null : h('button', { class: 'btn primary', onclick: () => save() }, existing ? 'Save' : isOrder ? 'Add part' : 'Add to inventory');
   const footer = [
     canDelete ? h('button', { class: 'btn danger', style: { marginRight: 'auto' }, onclick: async () => {
-      if (!confirm(`Delete "${existing.name}"? This cannot be undone.`)) return;
+      if (!confirm(`Delete "${existing.name}"? You can undo this right after with Ctrl+Z (⌘Z on a Mac).`)) return;
       try {
         await api('DELETE', `${isOrder ? '/api/orders' : '/api/inventory'}/${existing.id}`);
         closeModal();

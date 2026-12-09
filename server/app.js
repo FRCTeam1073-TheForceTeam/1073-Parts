@@ -11,6 +11,8 @@ import {
   sniffImage, isPrivateAddress, isBuiltInSupplier, STATUSES, INVENTORY_FIELDS, CUSTOM_FIELDS, VENDOR_COLORS,
   FILE_TYPES, MAX_FILE_MB, IMAGE_TYPES, buildTaskData, buildTaskPatch, canDeleteTask,
   pickProject, buildProjectData, buildProjectPatch, projectChangeBlocked, matchMechanism,
+  SOFTWARE_STAGES, WORK_TYPES, PR_STATES, REQUEST_STATUSES, softwareStagesFrom, buildSettingsPatch,
+  buildSoftwareTaskData, buildSoftwareTaskPatch, canDeleteSoftwareItem, buildFeatureRequestData, buildFeatureRequestPatch,
 } from './logic.js';
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -50,12 +52,15 @@ export function createApp({
   app.use(auth.loadUser);
 
   // Async so that synchronous throws in a handler also reach the JSON error response below.
+  // An HttpError keeps its own 4xx status. Other errors with a status come from a supplier or Onshape and
+  // carry that site's status (a 401 there must not sign the person out here), so they become a 400.
   const wrap = (fn) => async (req, res) => {
     try {
       await fn(req, res);
     } catch (err) {
       console.error(err);
-      res.status(err.status && err.status < 500 ? 400 : 500).json({ error: err.message });
+      const own = err instanceof HttpError && err.status >= 400 && err.status < 500;
+      res.status(own ? err.status : err.status && err.status < 500 ? 400 : 500).json({ error: err.message });
     }
   };
   const isSecure = (req) => req.secure || req.headers['x-forwarded-proto'] === 'https';
@@ -126,6 +131,9 @@ export function createApp({
 
   app.patch('/api/me', wrap((req, res) => {
     const { display_name, current_password, new_password } = req.body || {};
+    const subgroup = 'subgroup' in (req.body || {}) ? auth.subgroupValue(req.body.subgroup) : null;
+    if (subgroup === undefined) return res.status(400).json({ error: 'Pick Mechanical or Software as your subgroup.' });
+    if ('subgroup' in (req.body || {})) store.updateUser(req.user.id, { subgroup });
     if (display_name?.trim()) store.updateUser(req.user.id, { display_name: display_name.trim() });
     if (new_password) {
       if (!auth.verifyPassword(String(current_password || ''), req.user.password_hash)) {
@@ -194,6 +202,7 @@ export function createApp({
   // Meta, settings, mechanisms
 
   app.get('/api/meta', (req, res) => {
+    const settings = store.getSettings();
     res.json({
       user: auth.publicUser(req.user),
       suppliers: suppliers.publicSuppliers(),
@@ -202,16 +211,17 @@ export function createApp({
       mechanisms: store.listMechanisms(req.project.id),
       // Inventory is shared, so it can be tagged with any project's mechanism.
       allMechanisms: store.listAllMechanisms(),
-      settings: store.getSettings(),
+      settings,
       columns: store.listBoardColumns(),
       team: store.listTeam(),
       onshapeConnected: onshape.isConfigured(),
       vendors: store.listVendors(),
+      software: { stages: softwareStagesFrom(settings.software_stages), workTypes: WORK_TYPES, prStates: PR_STATES, requestStatuses: REQUEST_STATUSES },
     });
   });
 
   app.put('/api/settings', mentor, wrap((req, res) => {
-    res.json(store.saveSettings(req.body || {}));
+    res.json(store.saveSettings(buildSettingsPatch(req.body || {})));
   }));
 
   // -------------------------------------------------------------------------
@@ -636,6 +646,113 @@ export function createApp({
     if (!rest.length) return res.status(400).json({ error: 'The board needs at least one column.' });
     store.deleteBoardColumn(id, rest[0].id);
     res.json({ ok: true });
+  }));
+
+  // -------------------------------------------------------------------------
+  // Software board: tasks numbered within the project, each with an optional branch and pull request.
+  // Anyone signed in can add, edit and move tasks; mentors or whoever added one can delete it.
+
+  app.get('/api/software-tasks', (req, res) => {
+    res.json(store.listSoftwareTasks(req.project.id));
+  });
+
+  // Create one task at the end of its stage. Throws a 400 for bad fields or an unknown assignee or reviewer.
+  // Call it inside a transaction: the number and the insert must not be split.
+  const createSoftwareTask = (user, body, projectId) => {
+    const { assignees = [], reviewers = [], ...data } = buildSoftwareTaskData(body);
+    assignees.forEach(checkAssignee);
+    reviewers.forEach(checkAssignee);
+    const row = store.insertSoftwareTask({
+      ...data, project_id: projectId, number: store.nextSoftwareNumber(projectId),
+      sort: store.nextSoftwareSort(projectId, data.stage), created_by: user.id,
+    });
+    if (assignees.length) store.setSoftwareAssignees(row.id, assignees);
+    if (reviewers.length) store.setSoftwareReviewers(row.id, reviewers);
+    if (data.stage === 'done') store.updateSoftwareTask(row.id, {}, store.softwareStageTimestamps('done'));
+    return store.getSoftwareTask(row.id);
+  };
+
+  app.post('/api/software-tasks', wrap((req, res) => {
+    res.json(store.transaction(() => createSoftwareTask(req.user, req.body || {}, req.project.id)));
+  }));
+
+  app.patch('/api/software-tasks/:id', wrap((req, res) => {
+    const task = store.getSoftwareTask(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Not found' });
+    const { assignees, reviewers, ...data } = buildSoftwareTaskPatch(task, req.body || {});
+    assignees?.forEach(checkAssignee);
+    reviewers?.forEach(checkAssignee);
+    const extra = [store.UPDATED_NOW];
+    if (data.stage && data.stage !== task.stage) {
+      data.sort = store.nextSoftwareSort(task.project_id, data.stage);
+      extra.push(store.softwareStageTimestamps(data.stage));
+    }
+    res.json(store.transaction(() => {
+      if (assignees) store.setSoftwareAssignees(task.id, assignees);
+      if (reviewers) store.setSoftwareReviewers(task.id, reviewers);
+      return store.updateSoftwareTask(task.id, data, extra.join(', '));
+    }));
+  }));
+
+  // Drag and drop: put a task in a stage, before another task (or at the end).
+  app.post('/api/software-tasks/:id/move', wrap((req, res) => {
+    const task = store.getSoftwareTask(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Not found' });
+    const stage = req.body?.stage;
+    if (!SOFTWARE_STAGES.some((s) => s.key === stage)) return res.status(400).json({ error: 'Unknown stage' });
+    const sort = computeCardSort(store.softwareTasksInStage(task.project_id, stage, task.id), req.body?.before_id);
+    const extra = [store.UPDATED_NOW];
+    if (stage !== task.stage) extra.push(store.softwareStageTimestamps(stage));
+    res.json(store.updateSoftwareTask(task.id, { stage, sort }, extra.join(', ')));
+  }));
+
+  app.delete('/api/software-tasks/:id', wrap((req, res) => {
+    const task = store.getSoftwareTask(req.params.id);
+    if (!task) return res.json({ ok: true });
+    if (!canDeleteSoftwareItem(req.user, task)) return res.status(403).json({ error: 'Only mentors or the person who added this task can delete it.' });
+    store.deleteSoftwareTask(task.id);
+    res.json({ ok: true });
+  }));
+
+  // -------------------------------------------------------------------------
+  // Feature requests: anyone can ask; mentors set the status and turn a request into a task.
+
+  app.get('/api/feature-requests', (req, res) => {
+    res.json(store.listFeatureRequests(req.project.id));
+  });
+
+  app.post('/api/feature-requests', wrap((req, res) => {
+    const data = buildFeatureRequestData(req.user, req.body || {});
+    res.json(store.insertFeatureRequest({ ...data, project_id: req.project.id, created_by: req.user.id }));
+  }));
+
+  app.patch('/api/feature-requests/:id', wrap((req, res) => {
+    const request = store.getFeatureRequest(req.params.id);
+    if (!request) return res.status(404).json({ error: 'Not found' });
+    res.json(store.updateFeatureRequest(request.id, buildFeatureRequestPatch(req.user, request, req.body || {})));
+  }));
+
+  app.delete('/api/feature-requests/:id', wrap((req, res) => {
+    const request = store.getFeatureRequest(req.params.id);
+    if (!request) return res.json({ ok: true });
+    if (!canDeleteSoftwareItem(req.user, request)) return res.status(403).json({ error: 'Only mentors or the person who made this request can delete it.' });
+    store.deleteFeatureRequest(request.id);
+    res.json({ ok: true });
+  }));
+
+  // Accept a request and put it on the software board as a Feature in the Backlog (once per request).
+  app.post('/api/feature-requests/:id/task', mentor, wrap((req, res) => {
+    const request = store.getFeatureRequest(req.params.id);
+    if (!request) return res.status(404).json({ error: 'Not found' });
+    if (request.task_id && store.getSoftwareTask(request.task_id)) return res.status(400).json({ error: 'This request is already on the board.' });
+    res.json(store.transaction(() => {
+      const task = createSoftwareTask(req.user, {
+        title: request.title, subsystem: request.subsystem, work_type: 'feature', stage: 'backlog',
+        description: [request.description, `Requested by ${request.requested_by || 'someone'}`].filter(Boolean).join('\n\n'),
+      }, request.project_id);
+      const updated = store.updateFeatureRequest(request.id, { task_id: task.id, status: 'accepted' });
+      return { request: updated, task };
+    }));
   }));
 
   // -------------------------------------------------------------------------

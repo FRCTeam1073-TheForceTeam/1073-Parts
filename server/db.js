@@ -180,12 +180,19 @@ if (mechCount === 0) {
 // Team settings (budget, approval rules)
 
 export const SETTING_DEFAULTS = {
-  season_name: String(new Date().getFullYear() + (new Date().getMonth() >= 6 ? 1 : 0)) + ' season',
+  season_name: String(new Date().getFullYear() + (new Date().getMonth() >= 6 ? 1 : 0)) + ' Season',
   season_budget_cents: '',
   require_approval: '0',
   approval_threshold_cents: '0', // student requests at or under this line total skip approval
   // Manufacturing processes offered on custom parts, one per line.
   processes: ['CNC router', 'Mill', 'Lathe', '3D print', 'Laser cut', 'Waterjet', 'Bandsaw / manual', 'Sheet metal bend', 'Outsourced'].join('\n'),
+  // Subsystems offered on software tasks and feature requests, one per line.
+  software_subsystems: ['Drivetrain', 'Intake', 'Shooter', 'Vision', 'Autonomous', 'Controls', 'Dashboard'].join('\n'),
+  // Renamed or recolored software board stages, as JSON: { "review": { "name": "Code review", "color": "#eab308" } }.
+  // Empty means the built-in names and colors. The stages themselves (and their order) are fixed.
+  software_stages: '',
+  // The branch pull requests merge into ("Merged into main").
+  software_main_branch: 'main',
 };
 
 // Settings are read and written through data.js (getSettings / saveSettings).
@@ -300,3 +307,91 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_orders_project ON orders(project_id);
   CREATE INDEX IF NOT EXISTS idx_custom_parts_project ON custom_parts(project_id);
 `);
+
+// ---------------------------------------------------------------------------
+// Software: each project also has a software board (tasks with a branch and pull request) and a list of
+// feature requests. Stages, work types and PR states are fixed lists in logic.js.
+addColumn('projects', 'repo_url', 'TEXT'); // GitHub repository for this season's robot code
+addColumn('users', 'subgroup', 'TEXT'); // mechanical | software | null: the side the app opens on for them
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS software_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    number INTEGER NOT NULL,            -- #17: counts up within a project
+    title TEXT NOT NULL,
+    subsystem TEXT,
+    work_type TEXT NOT NULL DEFAULT 'feature',
+    stage TEXT NOT NULL DEFAULT 'todo',
+    sort REAL NOT NULL DEFAULT 0,       -- position within its stage
+    assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    note TEXT,                          -- one line shown on the card
+    description TEXT,
+    branch TEXT,
+    pr_number INTEGER,
+    pr_state TEXT,                      -- draft | open | merged | closed
+    checks TEXT,                        -- running | passing | failing
+    reviewer INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    done_at TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_software_tasks_number ON software_tasks(project_id, number);
+
+  CREATE TABLE IF NOT EXISTS feature_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    title TEXT NOT NULL,
+    subsystem TEXT,
+    requested_by TEXT,                  -- free text: a person or a group ("Drive team")
+    description TEXT,
+    status TEXT NOT NULL DEFAULT 'new', -- new | review | accepted | declined | done
+    task_id INTEGER REFERENCES software_tasks(id) ON DELETE SET NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_feature_requests_project ON feature_requests(project_id);
+`);
+
+// A software task can be assigned to several people. This replaced software_tasks.assigned_to (one person):
+// the first time the table is made, each task's old assignee is copied in and the old column is cleared.
+{
+  const existed = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'software_task_assignees'").get();
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS software_task_assignees (
+      task_id INTEGER NOT NULL REFERENCES software_tasks(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (task_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_software_task_assignees_user ON software_task_assignees(user_id);
+  `);
+  if (!existed) {
+    db.exec(`
+      INSERT OR IGNORE INTO software_task_assignees (task_id, user_id)
+        SELECT id, assigned_to FROM software_tasks WHERE assigned_to IS NOT NULL;
+      UPDATE software_tasks SET assigned_to = NULL WHERE assigned_to IS NOT NULL;
+    `);
+  }
+}
+
+// The same for reviewers (usually one, but a pull request can have several). Replaced software_tasks.reviewer.
+{
+  const existed = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'software_task_reviewers'").get();
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS software_task_reviewers (
+      task_id INTEGER NOT NULL REFERENCES software_tasks(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (task_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_software_task_reviewers_user ON software_task_reviewers(user_id);
+  `);
+  if (!existed) {
+    db.exec(`
+      INSERT OR IGNORE INTO software_task_reviewers (task_id, user_id)
+        SELECT id, reviewer FROM software_tasks WHERE reviewer IS NOT NULL;
+      UPDATE software_tasks SET reviewer = NULL WHERE reviewer IS NOT NULL;
+    `);
+  }
+}

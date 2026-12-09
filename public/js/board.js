@@ -1,8 +1,7 @@
 // Board tab: a scrum/kanban board for custom parts (by manufacturing stage) and for COTS orders (by status).
 import {
-  h, api, money, plural, attempt, toast, prefs, state, supplierPill, mechById,
-  render, refresh, seg, stat, rerenderKeepingFocus, isMentor, approvalRequired, personName,
-  processList, initials, lineTotal,
+  h, api, money, plural, attempt, toast, prefs, state, supplierPill, mechById, render, refresh, seg, stat, isMentor,
+  approvalRequired, personName, processList, initials, lineTotal, filterBox, dropSlot, dragLeft, NEW_SHORTCUT,
 } from './core.js';
 import { openCustomPartModal } from './custom-modal.js';
 import { openViewer, isViewable } from './viewer.js';
@@ -80,10 +79,9 @@ export function renderBoard() {
   const ui = state.ui;
   const custom = ui.boardMode === 'custom';
 
-  const toolbar = h('div', { class: 'toolbar' },
+  const toolbar = h('div', { class: 'toolbar' }, h('div', { class: 'toolbar-filters' },
     seg([['custom', 'Manufacturing'], ['cots', 'COTS orders']], ui.boardMode, (v) => setUi('boardMode', v, true)),
     custom ? seg([['board', 'Board'], ['list', 'List']], ui.boardView, (v) => setUi('boardView', v, true)) : null,
-    h('input', { type: 'search', placeholder: 'Filter…', value: ui.boardQuery, oninput: (e) => { ui.boardQuery = e.target.value; rerenderKeepingFocus(e.target); } }),
     h('select', { 'aria-label': 'Mechanism', onchange: (e) => setUi('boardMech', e.target.value) },
       h('option', { value: '' }, 'All mechanisms'),
       state.mechanisms.map((m) => h('option', { value: String(m.id), selected: ui.boardMech === String(m.id) }, m.name)),
@@ -98,10 +96,11 @@ export function renderBoard() {
       [...new Set([...processList(), ...state.customParts.map((p) => p.process).filter(Boolean)])]
         .map((p) => h('option', { value: p, selected: ui.boardProcess === p }, p))) : null,
     custom ? h('select', { 'aria-label': 'Sort cards', onchange: (e) => setUi('boardSort', e.target.value, true) },
-      BOARD_SORTS.map(([v, l]) => h('option', { value: v, selected: ui.boardSort === v }, `Sort: ${l}`))) : null,
-    h('div', { class: 'grow' }),
-    custom ? h('button', { class: 'btn primary', onclick: () => openCustomPartModal(null, { mechanism_id: ui.boardMech && ui.boardMech !== 'none' ? Number(ui.boardMech) : null }) }, '+ Custom part')
-      : h('button', { class: 'btn primary', onclick: () => openItemModal('order') }, '+ Add part'),
+      BOARD_SORTS.map(([v, l]) => h('option', { value: v, selected: ui.boardSort === v }, `Sort: ${l}`))) : null),
+    h('div', { class: 'toolbar-actions' },
+      filterBox({ label: custom ? 'Search parts' : 'Search orders', value: ui.boardQuery, onInput: (v) => { ui.boardQuery = v; } }),
+      custom ? h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openCustomPartModal(null, { mechanism_id: ui.boardMech && ui.boardMech !== 'none' ? Number(ui.boardMech) : null }) }, '+ Custom part')
+        : h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openItemModal('order') }, '+ Add part')),
   );
 
   if (!custom) return h('div', {}, toolbar, cotsBoard());
@@ -115,19 +114,24 @@ export function renderBoard() {
     stat('Done', state.customParts.length ? `${done} (${Math.round((done / state.customParts.length) * 100)}%)` : '0'),
     stat('Overdue', state.customParts.filter((p) => isOverdue(p, last)).length, state.customParts.some((p) => isOverdue(p, last)) ? 'bad' : ''));
 
+  // An empty board still shows its columns (like the software board), with a hint above them.
   if (!state.customParts.length) {
-    return h('div', {}, stats, toolbar, h('div', { class: 'empty' },
-      'No custom parts yet. Click "+ Custom part", or use "Import BOM" on the Orders tab: rows that aren\'t supplier parts can go straight onto this board.'));
+    const hint = 'No custom parts yet. Click "+ Add" or "+ Custom part", or use Import BOM (Orders → More): rows that aren\'t supplier parts can go straight onto this board.';
+    return h('div', {}, stats, toolbar, ui.boardView === 'list'
+      ? h('div', { class: 'empty' }, hint)
+      : [h('p', { class: 'note board-hint' }, hint), customBoard([])]);
   }
   return h('div', {}, stats, toolbar, ui.boardView === 'list' ? customList(parts) : customBoard(parts));
 }
 
 // ---------------------------------------------------------------------------
-// Kanban mechanics shared by both boards
+// Kanban mechanics shared by the boards (manufacturing, COTS orders and software)
 
 let dragging = null; // { id, kind }
+export const draggingCard = () => dragging;
+export const clearDragging = () => { dragging = null; };
 
-function makeColumn({ id, name, color, cards, onDrop, footer, canDrop = true }) {
+export function makeColumn({ id, name, color, cards, onDrop, footer, canDrop = true, className = '', head = null }) {
   const list = h('div', { class: 'kcards', 'data-col': id });
   list.append(...cards);
   if (canDrop) {
@@ -135,13 +139,21 @@ function makeColumn({ id, name, color, cards, onDrop, footer, canDrop = true }) 
       if (!dragging) return;
       e.preventDefault();
       list.classList.add('over');
-      const after = [...list.querySelectorAll('.kcard:not(.dragging)')].find((c) => e.clientY < c.getBoundingClientRect().top + c.offsetHeight / 2);
-      let ph = list.querySelector('.kplaceholder') || h('div', { class: 'kplaceholder' });
-      if (after) list.insertBefore(ph, after);
+      const cards = [...list.querySelectorAll('.kcard:not(.dragging)')];
+      const mids = cards.map((c) => { const r = c.getBoundingClientRect(); return r.top + r.height / 2; });
+      const target = cards[dropSlot(mids, e.clientY)] || null;
+      // dragover fires many times a second. Move the placeholder only when its slot changes: putting it back in
+      // place restarts its grow-in animation, which made it blink.
+      let ph = list.querySelector('.kplaceholder');
+      let next = ph?.nextElementSibling;
+      while (next?.classList.contains('dragging')) next = next.nextElementSibling;
+      if (ph && next === target) return;
+      ph ||= h('div', { class: 'kplaceholder' });
+      if (target) list.insertBefore(ph, target);
       else list.append(ph);
     });
     list.addEventListener('dragleave', (e) => {
-      if (!list.contains(e.relatedTarget)) {
+      if (dragLeft(list, e)) {
         list.classList.remove('over');
         list.querySelector('.kplaceholder')?.remove();
       }
@@ -156,15 +168,15 @@ function makeColumn({ id, name, color, cards, onDrop, footer, canDrop = true }) 
       dragging = null;
     });
   }
-  return h('section', { class: 'kcol' },
-    h('header', { class: 'kcol-head' }, h('span', { class: 'dot', style: { background: color } }), h('span', { class: 'kcol-name' }, name),
+  return h('section', { class: 'kcol ' + className },
+    head || h('header', { class: 'kcol-head' }, h('span', { class: 'dot', style: { background: color } }), h('span', { class: 'kcol-name' }, name),
       h('span', { class: 'kcount' }, cards.length)),
     list,
     footer || null);
 }
 
-function makeCard(id, kind, draggable, onOpen, children) {
-  const card = h('article', { class: 'kcard', 'data-id': id, draggable: draggable ? 'true' : null, tabindex: 0, onclick: onOpen,
+export function makeCard(id, kind, draggable, onOpen, children) {
+  const card = h('article', { class: 'kcard', 'data-id': id, 'data-anim': `${kind}-${id}`, draggable: draggable ? 'true' : null, tabindex: 0, onclick: onOpen,
     onkeydown: (e) => { if (e.key === 'Enter') onOpen(); } }, children);
   if (draggable) {
     card.addEventListener('dragstart', (e) => {
