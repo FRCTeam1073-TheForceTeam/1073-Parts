@@ -256,8 +256,8 @@ async function changeStatus(order, status) {
 // Mark parts ordered and record the supplier's order number and tracking number.
 export function openPlacedOrderModal(ids, supplierLabel) {
   const first = state.orders.find((o) => o.id === ids[0]);
-  const orderNo = h('input', { type: 'text', placeholder: 'e.g. #104233', value: first?.order_number || '' });
-  const tracking = h('input', { type: 'text', placeholder: 'Add now or later', value: first?.tracking_number || '' });
+  const orderNo = h('input', { type: 'text', spellcheck: false, placeholder: 'e.g. #104233', value: first?.order_number || '' });
+  const tracking = h('input', { type: 'text', spellcheck: false, placeholder: 'Add now or later', value: first?.tracking_number || '' });
   const carrier = h('select', {}, h('option', { value: '' }, 'Detect automatically'), CARRIER_NAMES.map((c) => h('option', { value: c, selected: first?.carrier === c }, c)));
   const detected = h('span', { class: 'note' });
   tracking.addEventListener('input', () => {

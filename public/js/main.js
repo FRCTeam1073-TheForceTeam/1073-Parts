@@ -77,7 +77,7 @@ function celebrateLogin() {
 }
 
 function showLogin() {
-  const username = h('input', { type: 'text', autocomplete: 'username', required: true });
+  const username = h('input', { type: 'text', spellcheck: false, autocomplete: 'username', required: true });
   const password = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   authScreen('Sign in', 'Ask a mentor or admin if you need an account.',
     [field('Username', username), field('Password', password)], 'Sign in',
@@ -89,10 +89,10 @@ function showLogin() {
 
 function showSetup(needsCode) {
   const display = h('input', { type: 'text', autocomplete: 'name', required: true, placeholder: 'e.g. Pat Smith' });
-  const username = h('input', { type: 'text', autocomplete: 'username', required: true });
+  const username = h('input', { type: 'text', spellcheck: false, autocomplete: 'username', required: true });
   const password = h('input', { type: 'password', autocomplete: 'new-password', required: true, placeholder: 'At least 8 characters' });
   const confirmPw = h('input', { type: 'password', autocomplete: 'new-password', required: true });
-  const code = h('input', { type: 'text', autocomplete: 'off', required: true, placeholder: 'From the server settings' });
+  const code = h('input', { type: 'text', spellcheck: false, autocomplete: 'off', required: true, placeholder: 'From the server settings' });
   authScreen('Create the admin account',
     'First time here. This account can add the rest of the team (students, mentors, other admins) from Settings.',
     [needsCode ? field('Setup code', code) : null, field('Your name', display), field('Username', username), field('Password', password), field('Confirm password', confirmPw)],

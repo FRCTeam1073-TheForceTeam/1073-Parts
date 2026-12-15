@@ -185,7 +185,7 @@ export function openCustomPartModal(existing = null, seed = {}) {
 
   const inputs = {
     name: h('input', { type: 'text', value: src.name || '', required: true, placeholder: 'e.g. Drivetrain side plate' }),
-    part_number: h('input', { type: 'text', value: src.part_number || '', placeholder: 'e.g. 1073-DT-001' }),
+    part_number: h('input', { type: 'text', spellcheck: false, value: src.part_number || '', placeholder: 'e.g. 1073-DT-001' }),
     cad_url: h('input', { type: 'url', value: src.cad_url || '', placeholder: 'Onshape link' }),
     mechanism: h('select', {}, h('option', { value: '' }, 'Unassigned'),
       state.mechanisms.map((m) => h('option', { value: m.id, selected: src.mechanism_id === m.id }, m.name))),

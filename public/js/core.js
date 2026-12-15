@@ -2,8 +2,10 @@
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
+  const spelling = spellcheckAttr(tag, attrs);
+  if (spelling) el.setAttribute('spellcheck', spelling);
   for (const [k, v] of Object.entries(attrs || {})) {
-    if (v == null || v === false) continue;
+    if (v == null || v === false || k === 'spellcheck') continue;
     if (k === 'class') el.className = v;
     else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
     else if (k.startsWith('on')) el.addEventListener(k.slice(2).toLowerCase(), v);
@@ -16,6 +18,17 @@ export function h(tag, attrs = {}, ...children) {
     el.append(c instanceof Node ? c : document.createTextNode(String(c)));
   }
   return el;
+}
+
+// Whether a field underlines misspelled words: 'true', 'false', or null to leave it to the browser. Browsers
+// don't agree on one-line boxes (Firefox never checks them on its own), so every box people write words in asks
+// for it. Boxes for codes (part numbers, usernames, branch names) pass spellcheck: false.
+export function spellcheckAttr(tag, attrs) {
+  const asked = attrs?.spellcheck;
+  if (asked != null) return asked === false || asked === 'false' ? 'false' : 'true';
+  if (tag === 'textarea') return 'true';
+  if (tag === 'input' && (!attrs?.type || attrs.type === 'text')) return 'true';
+  return null;
 }
 
 // replaceChildren() that skips null/false children.

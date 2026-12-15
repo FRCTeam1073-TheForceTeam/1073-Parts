@@ -61,7 +61,7 @@ export async function generateCart(supplierKey, orderIds) {
       skippedBox,
       h('div', {}, h('a', { class: 'btn primary', href: cart.url, target: '_blank', rel: 'noopener' }, `Open ${s.name} cart ↗`)));
   } else if (cart.mode === 'paste') {
-    const text = h('textarea', { rows: Math.min(12, cart.text.split('\n').length + 1), readonly: true, class: 'mono' }, cart.text);
+    const text = h('textarea', { rows: Math.min(12, cart.text.split('\n').length + 1), readonly: true, class: 'mono', spellcheck: false }, cart.text);
     body = h('div', { class: 'steps' },
       h('p', {}, `${s.name} can't be filled by a link. Copy this list, open ${s.name}'s order page, click "Paste part numbers and quantities", and paste it there.`),
       text,

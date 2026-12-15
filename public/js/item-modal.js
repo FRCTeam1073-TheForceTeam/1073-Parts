@@ -84,7 +84,7 @@ export function openItemModal(mode, existing = null, seed = null) {
   // --- form fields ---
   const inputs = {
     name: h('input', { type: 'text', value: src.name || '', required: true }),
-    sku: h('input', { type: 'text', value: src.sku || '' }),
+    sku: h('input', { type: 'text', spellcheck: false, value: src.sku || '' }),
     price: h('input', { type: 'number', min: 0, step: '0.01', value: fromCents(src.unit_price_cents) }),
     quantity: h('input', { type: 'number', min: 0, value: existing ? existing.quantity : 1 }),
     // The open project's mechanisms, plus the one already set if it belongs to another project (shared inventory).
@@ -94,8 +94,8 @@ export function openItemModal(mode, existing = null, seed = null) {
     status: h('select', {}, Object.entries(STATUS_LABEL).map(([v, l]) => h('option', { value: v, selected: (existing?.status || 'needed') === v }, l))),
     priority: h('select', {}, PRIORITIES.map((p) => h('option', { value: p, selected: (existing?.priority || 'normal') === p }, p[0].toUpperCase() + p.slice(1)))),
     requested_by: h('input', { type: 'text', value: existing?.requested_by || state.user.display_name }),
-    order_number: h('input', { type: 'text', value: existing?.order_number || '' }),
-    tracking_number: h('input', { type: 'text', value: existing?.tracking_number || '' }),
+    order_number: h('input', { type: 'text', spellcheck: false, value: existing?.order_number || '' }),
+    tracking_number: h('input', { type: 'text', spellcheck: false, value: existing?.tracking_number || '' }),
     location: h('input', { type: 'text', value: existing?.location || '', placeholder: 'Bin / shelf' }),
     min_quantity: h('input', { type: 'number', min: 0, value: existing?.min_quantity || 0 }),
     url: h('input', { type: 'url', value: src.url || '', placeholder: 'https://…' }),

@@ -387,10 +387,10 @@ export function openSoftwareTaskModal(task, defaults = {}) {
   const assigned = assigneePicker(assigneesOf(t), people);
   const note = h('input', { type: 'text', value: t.note || '', maxlength: 120, placeholder: 'One line on the card, e.g. Blocked by: sensor mount' });
   const description = h('textarea', { rows: 4, placeholder: 'Details, links, how to test it…' }, t.description || '');
-  const branch = h('input', { type: 'text', class: 'sw-mono-input', value: t.branch || '', placeholder: task ? branchSuggestion(task.number, task.title) : 'e.g. 17-battery-voltage', spellcheck: 'false', autocapitalize: 'off' });
+  const branch = h('input', { type: 'text', class: 'sw-mono-input', value: t.branch || '', placeholder: task ? branchSuggestion(task.number, task.title) : 'e.g. 17-battery-voltage', spellcheck: false, autocapitalize: 'off' });
   const suggest = h('button', { type: 'button', class: 'btn small', title: 'Fill in a branch name from the number and title',
     onclick: () => { branch.value = branchSuggestion(task?.number, title.value); branch.focus(); } }, 'Suggest');
-  const prNum = h('input', { type: 'text', inputmode: 'numeric', value: t.pr_number || '', placeholder: 'e.g. 12' });
+  const prNum = h('input', { type: 'text', spellcheck: false, inputmode: 'numeric', value: t.pr_number || '', placeholder: 'e.g. 12' });
   const prState = sel('Pull request state', t.pr_state, state.software.prStates.map((p) => [p.key, p.name]), { blank: '—' });
   const reviewer = assigneePicker(reviewersOf(t), people, { empty: 'Nobody yet', add: '+ Add reviewer', what: 'reviewer' });
   // A PR's state and reviewers only mean something once it has a number.

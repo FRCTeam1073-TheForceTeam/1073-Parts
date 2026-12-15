@@ -5,7 +5,7 @@ import {
   tabMotion, WORKSPACES, startingWorkspace, sideOptions, brandName, dropSlot, dragLeft, openBugCount, waitingRequestCount, phoneTabs, newShortcutAction, NEW_SHORTCUT,
   money, toCents, fromCents, lineTotal, plural, initials, detectCarrier, trackingLink, variantUrl,
   inventoryFor, isLowStock, groupItems, can, canEditOrder, processList, state, mechById, mechLabel, projectQuery, moveSummary,
-  isFilterShortcut, FILTER_SHORTCUT, isNewTaskShortcut, NEW_TASK_KEYS,
+  isFilterShortcut, FILTER_SHORTCUT, isNewTaskShortcut, NEW_TASK_KEYS, spellcheckAttr,
 } from '../../public/js/core.js';
 
 // Give each test a clean slice of the shared state object, then restore it.
@@ -517,5 +517,36 @@ describe('newShortcutAction', () => {
 
   it('marks a control with the attribute the handler looks for and its keys', () => {
     assert.deepEqual(NEW_SHORTCUT, { 'data-new-task': '', 'aria-keyshortcuts': 'N C T' });
+  });
+});
+
+describe('spellcheckAttr', () => {
+  it('turns spell check on for a one-line text box', () => {
+    assert.equal(spellcheckAttr('input', { type: 'text' }), 'true');
+  });
+
+  it('treats an input with no type as a text box', () => {
+    assert.equal(spellcheckAttr('input', {}), 'true');
+  });
+
+  it('turns spell check on for a multi-line box', () => {
+    assert.equal(spellcheckAttr('textarea', { rows: 3 }), 'true');
+  });
+
+  it('turns spell check off when a field asks with false', () => {
+    assert.equal(spellcheckAttr('input', { type: 'text', spellcheck: false }), 'false');
+  });
+
+  it('turns spell check off when a field asks with the string "false"', () => {
+    assert.equal(spellcheckAttr('textarea', { spellcheck: 'false' }), 'false');
+  });
+
+  it('leaves links, numbers, search boxes and other elements to the browser', () => {
+    for (const type of ['url', 'number', 'search', 'password', 'checkbox']) assert.equal(spellcheckAttr('input', { type }), null, type);
+    assert.equal(spellcheckAttr('div', {}), null);
+  });
+
+  it('copes with no attributes at all', () => {
+    assert.equal(spellcheckAttr('textarea', null), 'true');
   });
 });

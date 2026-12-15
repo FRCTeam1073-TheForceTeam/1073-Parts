@@ -48,7 +48,7 @@ function userRow(u) {
 }
 
 function resetPassword(u) {
-  const pw = h('input', { type: 'text', placeholder: 'At least 8 characters', autocomplete: 'off' });
+  const pw = h('input', { type: 'text', spellcheck: false, placeholder: 'At least 8 characters', autocomplete: 'off' });
   openModal(`New password for ${u.display_name}`, h('div', {},
     field('Temporary password', pw),
     h('p', { class: 'note' }, 'Give it to them in person; they can change it under Settings → My account. This signs them out everywhere.')), [
@@ -63,8 +63,8 @@ function resetPassword(u) {
 
 function addUserModal() {
   const display = h('input', { type: 'text', placeholder: 'e.g. Jordan Lee' });
-  const username = h('input', { type: 'text', placeholder: 'e.g. jlee', autocomplete: 'off' });
-  const pw = h('input', { type: 'text', placeholder: 'At least 8 characters', autocomplete: 'off' });
+  const username = h('input', { type: 'text', spellcheck: false, placeholder: 'e.g. jlee', autocomplete: 'off' });
+  const pw = h('input', { type: 'text', spellcheck: false, placeholder: 'At least 8 characters', autocomplete: 'off' });
   const role = h('select', {}, Object.entries(ROLE_LABEL).map(([v, l]) => h('option', { value: v }, l)));
   display.addEventListener('input', () => {
     if (!username.dataset.touched) username.value = display.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '');
@@ -289,7 +289,7 @@ function swStagesCard() {
 
 // Admins connect the team's Onshape account so BOMs load straight from a document link.
 function onshapeCard() {
-  const access = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Access key' });
+  const access = h('input', { type: 'text', spellcheck: false, autocomplete: 'off', placeholder: 'Access key' });
   const secret = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'Secret key' });
   const status = h('p', { class: state.onshapeConnected ? 'ok-box' : 'note' },
     state.onshapeConnected ? 'Connected. BOM import can load parts from Onshape links.' : 'Not connected.');

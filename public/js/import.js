@@ -75,7 +75,7 @@ export function toBomRows(rows, cols) {
 
 export function openImportModal() {
   const fileInput = h('input', { type: 'file', accept: '.csv,.tsv,.txt,text/csv' });
-  const paste = h('textarea', { rows: 6, placeholder: 'Or paste CSV here (first row = column names)', class: 'mono' });
+  const paste = h('textarea', { rows: 6, placeholder: 'Or paste CSV here (first row = column names)', class: 'mono', spellcheck: false });
   const mech = h('select', {}, h('option', { value: '' }, 'Unassigned'), state.mechanisms.map((m) => h('option', { value: m.id }, m.name)));
   const subtract = h('input', { type: 'checkbox', checked: true });
   const area = h('div', { class: 'import-area' });
