@@ -25,3 +25,31 @@ for (const tab of ['Board', 'Orders', 'Inventory', 'Carts', 'Budget', 'Settings'
     await expectNoSidewaysScroll(mentorPage);
   });
 }
+
+test('the Software board fits a phone, with columns as wide as the Mechanical board', async ({ mentorPage }) => {
+  await mentorPage.goto('/');
+  await mentorPage.getByRole('button', { name: /switch side/ }).click();
+  await mentorPage.getByRole('menuitemradio', { name: /^Software/ }).click();
+  const column = mentorPage.locator('.swboard .kcol').first();
+  await expect(column).toBeVisible();
+  // The board's own column rule once won over the phone layout, squeezing columns to 185px.
+  const width = await column.evaluate((el) => el.getBoundingClientRect().width);
+  expect(width, 'Software board column width').toBeGreaterThanOrEqual(290);
+  await expectNoSidewaysScroll(mentorPage);
+});
+
+test.describe('a tablet-width screen', () => {
+  test.use({ viewport: { width: 900, height: 900 } });
+
+  test('Software board columns stay wide enough for a card\'s tags on one row', async ({ mentorPage }) => {
+    await mentorPage.goto('/');
+    await mentorPage.getByRole('button', { name: /switch side/ }).click();
+    await mentorPage.getByRole('menuitemradio', { name: /^Software/ }).click();
+    const column = mentorPage.locator('.swboard .kcol:not(.sw-backlog)').first();
+    await expect(column).toBeVisible();
+    // Between phone and desktop widths the columns once shrank to 185px and a priority tag wrapped onto its own line.
+    const width = await column.evaluate((el) => el.getBoundingClientRect().width);
+    expect(width, 'Software board column width').toBeGreaterThanOrEqual(230);
+    await expectNoSidewaysScroll(mentorPage);
+  });
+});

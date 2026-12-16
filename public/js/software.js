@@ -233,8 +233,8 @@ function taskCard(t) {
   const summary = prSummary(t, { personName, mainBranch: state.settings.software_main_branch });
   return makeCard(t.id, 'software', true, () => openSoftwareTaskModal(t), [
     h('div', { class: 'sw-chips' },
-      t.subsystem ? h('span', { class: 'sw-chip' }, t.subsystem) : null,
-      h('span', { class: 'sw-chip type' }, nameOf(state.software.workTypes, t.work_type)),
+      t.subsystem ? h('span', { class: 'sw-chip', title: t.subsystem }, t.subsystem) : null,
+      h('span', { class: 'sw-chip type', title: nameOf(state.software.workTypes, t.work_type) }, nameOf(state.software.workTypes, t.work_type)),
       priorityTag(t)),
     h('div', { class: 'sw-title' }, h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title),
     step ? h('div', { class: 'kprogress', title: `Stage ${step.step} of ${step.total}: ${nameOf(stages(), t.stage)}` },

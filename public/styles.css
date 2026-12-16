@@ -844,16 +844,19 @@ html { zoom: var(--zoom); }
 /* ---------- software side ----------
    The software board reuses the kanban columns and cards above; these rules add the chips, the git block at the
    bottom of each card, the Backlog rail and the list pages (Bugs, Feature Requests). */
-.swboard .kcol { flex: 1 1 0; min-width: 185px; }
+/* At least 230px, enough for a subsystem, work type and priority on one row; below that the board scrolls sideways. */
+.swboard .kcol { flex: 1 0 230px; min-width: 0; }
 .swcard, .kcard:has(.sw-chips) { gap: 9px; padding: 14px 15px; }
-.sw-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+/* One row at any width: when it's tight, the subsystem and work type shorten with "…" and the priority stays whole. */
+.sw-chips { display: flex; flex-wrap: nowrap; gap: 6px; min-width: 0; }
+.sw-chips .sw-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sw-chip { font-size: 11.5px; line-height: 1.5; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--border-strong); color: var(--text); background: var(--panel-2); white-space: nowrap; }
 .sw-chip.type { color: var(--accent); background: transparent; }
 /* Software priority: a small tag, left off for Normal. High is amber, Urgent red, Low quiet. */
 .sw-prio { display: inline-block; font-size: 11.5px; line-height: 1.5; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--border-strong); font-weight: 500; white-space: nowrap; }
 .sw-prio.inline { margin-left: 8px; vertical-align: 1px; }
 /* On a card it sits at the right end of the chip row. */
-.sw-chips .sw-prio { margin-left: auto; }
+.sw-chips .sw-prio { margin-left: auto; flex: none; }
 .sw-prio.prio-low { color: var(--muted); }
 .sw-prio.prio-high { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
 .sw-prio.prio-urgent { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); background: color-mix(in srgb, var(--danger) 8%, transparent); }
@@ -1135,7 +1138,8 @@ tr.item-new { animation: row-in .32s var(--ease-out), row-glow 1.2s ease-out; }
      Columns grow with their cards and the page scrolls, rather than each column scrolling on its own. */
   .kboard { gap: 12px; margin: 0 -12px; padding: 0 12px 12px; scroll-snap-type: x mandatory; scroll-padding: 0 12px; scrollbar-width: none; }
   .kboard::-webkit-scrollbar { display: none; }
-  .kcol { flex: 0 0 min(300px, 80vw); max-height: none; scroll-snap-align: start; }
+  /* The Software board's own column rules are more specific, so they're named here too, or its columns stay narrow. */
+  .kcol, .swboard .kcol, .kcol.sw-backlog { flex: 0 0 min(300px, 80vw); min-width: 0; max-height: none; scroll-snap-align: start; }
   .kcards { overflow: visible; }
   .kboard > .sw-rail { scroll-snap-align: start; min-height: 0; }
 
