@@ -357,6 +357,13 @@ export const WORK_TYPES = [
   { key: 'testing', name: 'Testing' },
   { key: 'docs', name: 'Docs' },
 ];
+// How urgent a software task is: the same four levels as custom parts and orders. New tasks are Normal.
+export const SOFTWARE_PRIORITIES = [
+  { key: 'low', name: 'Low' },
+  { key: 'normal', name: 'Normal' },
+  { key: 'high', name: 'High' },
+  { key: 'urgent', name: 'Urgent' },
+];
 export const PR_STATES = [
   { key: 'draft', name: 'Draft' },
   { key: 'open', name: 'Open' },
@@ -432,6 +439,8 @@ function softwareFields(body) {
   if ('subsystem' in body) out.subsystem = optionalText(body.subsystem, 60, 'subsystem');
   if ('work_type' in body) out.work_type = oneOf(body.work_type, WORK_TYPES, 'Unknown work type', { allowNull: false });
   if ('stage' in body) out.stage = oneOf(body.stage, SOFTWARE_STAGES, 'Unknown stage', { allowNull: false });
+  // A blank priority means Normal.
+  if ('priority' in body) out.priority = oneOf(body.priority || 'normal', SOFTWARE_PRIORITIES, 'Priority must be Low, Normal, High or Urgent', { allowNull: false });
   if ('assignees' in body) out.assignees = personList(body.assignees);
   else if ('assigned_to' in body) out.assignees = personList(single(body.assigned_to));
   if ('reviewers' in body) out.reviewers = personList(body.reviewers, 'reviewers');
@@ -444,10 +453,10 @@ function softwareFields(body) {
   return out;
 }
 
-// A new software task from a request body. Starts in To-do as a Feature unless told otherwise.
+// A new software task from a request body. Starts in To-do as a Normal priority Feature unless told otherwise.
 // A pull request number with no state counts as open; with no number, the PR state and reviewers are cleared.
 export function buildSoftwareTaskData(body = {}) {
-  const data = { work_type: 'feature', stage: 'todo', ...softwareFields(body) };
+  const data = { work_type: 'feature', stage: 'todo', priority: 'normal', ...softwareFields(body) };
   if (!data.title) throw new HttpError(400, 'A title is required');
   if (data.pr_number && !data.pr_state) data.pr_state = 'open';
   if (!data.pr_number) Object.assign(data, { pr_state: null, reviewers: [] });

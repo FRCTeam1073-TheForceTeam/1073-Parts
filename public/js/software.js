@@ -91,14 +91,17 @@ export function filterSoftwareTasks(tasks, { subsystem = '', person = '', type =
   });
 }
 
-export const SOFTWARE_SORTS = [['board', 'Board order'], ['number', 'Task number'], ['updated', 'Recently changed']];
+// Urgent first, Low last. A missing or unknown priority counts as Normal.
+const PRIORITY_ORDER = ['urgent', 'high', 'normal', 'low'];
+export function priorityRank(priority) {
+  const i = PRIORITY_ORDER.indexOf(priority || 'normal');
+  return i < 0 ? PRIORITY_ORDER.indexOf('normal') : i;
+}
 
-// Order of tasks within a stage. 'board' is the drag-and-drop order; ties keep it.
-export function sortSoftwareTasks(tasks, mode) {
-  const byBoard = (a, b) => a.sort - b.sort || a.id - b.id;
-  if (mode === 'number') return tasks.slice().sort((a, b) => a.number - b.number);
-  if (mode === 'updated') return tasks.slice().sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) || byBoard(a, b));
-  return tasks.slice().sort(byBoard);
+// Tasks in their drag-and-drop order within a stage. The Software board has no other sort, so a drop always lands
+// where it was dropped.
+export function boardOrder(tasks) {
+  return tasks.slice().sort((a, b) => a.sort - b.sort || a.id - b.id);
 }
 
 // A link into the project's repository for a branch or a pull request, or null when no repository is set.
@@ -123,7 +126,7 @@ export function branchSuggestion(number, title) {
 
 // One person's software work: reviews waiting on them, their open tasks by stage, and what they finished.
 export function softwareMyTasks(tasks, userId) {
-  const sorted = sortSoftwareTasks(tasks, 'board');
+  const sorted = boardOrder(tasks);
   const mine = sorted.filter((t) => isAssigned(t, userId));
   const byStage = {};
   for (const t of mine.filter((x) => x.stage !== 'done')) (byStage[t.stage] ||= []).push(t);
@@ -134,11 +137,11 @@ export function softwareMyTasks(tasks, userId) {
   };
 }
 
-// The Bugs page: open bugs grouped by board stage (newest first in each), the fixed ones (most recently fixed first),
+// The Bugs page: open bugs grouped by board stage (most urgent first, then newest), the fixed ones (most recently fixed first),
 // and the counts for the numbers at the top.
 export function bugSections(tasks) {
   const bugs = tasks.filter((t) => t.work_type === 'bug').sort((a, b) => b.number - a.number);
-  const open = bugs.filter((t) => t.stage !== 'done');
+  const open = bugs.filter((t) => t.stage !== 'done').sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority));
   const byStage = {};
   for (const t of open) (byStage[t.stage] ||= []).push(t);
   return {
@@ -231,7 +234,8 @@ function taskCard(t) {
   return makeCard(t.id, 'software', true, () => openSoftwareTaskModal(t), [
     h('div', { class: 'sw-chips' },
       t.subsystem ? h('span', { class: 'sw-chip' }, t.subsystem) : null,
-      h('span', { class: 'sw-chip type' }, nameOf(state.software.workTypes, t.work_type))),
+      h('span', { class: 'sw-chip type' }, nameOf(state.software.workTypes, t.work_type)),
+      priorityTag(t)),
     h('div', { class: 'sw-title' }, h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title),
     step ? h('div', { class: 'kprogress', title: `Stage ${step.step} of ${step.total}: ${nameOf(stages(), t.stage)}` },
       h('span', { class: 'klabel' }, 'Stage'),
@@ -256,7 +260,7 @@ let backlogToggled = false; // set by the toggle, so only that redraw slides the
 function backlog(tasks) {
   const enter = backlogToggled;
   backlogToggled = false;
-  const cards = sortSoftwareTasks(tasks, state.ui.swSort).map(taskCard);
+  const cards = boardOrder(tasks).map(taskCard);
   // Opening or closing the backlog slides it in, so it doesn't just jump.
   const toggle = () => {
     backlogToggled = true;
@@ -290,7 +294,7 @@ function backlog(tasks) {
       h('button', { type: 'button', class: 'sw-collapse', 'aria-expanded': 'true', title: 'Hide the backlog', onclick: toggle },
         h('span', { class: 'sw-collapse-chev', 'aria-hidden': 'true' }, '‹'),
         h('span', { class: 'kcol-name' }, 'Backlog'), h('span', { class: 'kcount' }, cards.length))),
-    onDrop: (id, before) => moveTask(id, 'backlog', state.ui.swSort === 'board' ? before : null),
+    onDrop: (id, before) => moveTask(id, 'backlog', before),
     footer: h('button', { class: 'kadd', onclick: () => openSoftwareTaskModal(null, { stage: 'backlog' }) }, '+ Add'),
   });
   if (enter) column.classList.add('slide-in');
@@ -303,15 +307,14 @@ function softwareBoard(tasks) {
     backlog(inStage('backlog')),
     stages().filter((s) => s.key !== 'backlog').map((s) => makeColumn({
       id: s.key, name: s.name, color: s.color,
-      cards: sortSoftwareTasks(inStage(s.key), state.ui.swSort).map(taskCard),
-      // When sorted another way the column order isn't the drag order, so a drop just moves the task there.
-      onDrop: (id, before) => moveTask(id, s.key, state.ui.swSort === 'board' ? before : null),
+      cards: boardOrder(inStage(s.key)).map(taskCard),
+      onDrop: (id, before) => moveTask(id, s.key, before),
       footer: s.key === 'todo' ? h('button', { class: 'kadd', onclick: () => openSoftwareTaskModal(null, { stage: 'todo' }) }, '+ Add') : null,
     })));
 }
 
 function softwareList(tasks) {
-  const groups = stages().map((s) => ({ s, rows: sortSoftwareTasks(tasks.filter((t) => t.stage === s.key), state.ui.swSort) })).filter((g) => g.rows.length);
+  const groups = stages().map((s) => ({ s, rows: boardOrder(tasks.filter((t) => t.stage === s.key)) })).filter((g) => g.rows.length);
   if (!groups.length) return h('div', { class: 'empty' }, 'No tasks match these filters.');
   return groups.map(({ s, rows }) => h('section', { class: 'group' },
     h('div', { class: 'group-head' }, h('h3', {}, h('span', { class: 'dot', style: { background: s.color } }), s.name), h('span', { class: 'meta' }, plural(rows.length, 'task'))),
@@ -319,6 +322,7 @@ function softwareList(tasks) {
       h('thead', {}, h('tr', {}, h('th', {}, 'Task'), h('th', {}, 'Subsystem'), h('th', {}, 'Type'), h('th', {}, 'Assigned'), h('th', {}, 'Branch'), h('th', {}, 'Pull request'), h('th', {}, 'Stage'))),
       h('tbody', {}, rows.map((t) => h('tr', {},
         h('td', {}, h('button', { class: 'linkish part-name', onclick: () => openSoftwareTaskModal(t) }, h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title),
+          priorityTag(t, { inline: true }),
           t.note ? h('div', { class: 'part-sub' }, t.note) : null),
         h('td', {}, t.subsystem || '—'),
         h('td', {}, nameOf(state.software.workTypes, t.work_type)),
@@ -357,9 +361,7 @@ export function renderSoftwareBoard() {
       state.team.map((u) => h('option', { value: String(u.id), selected: ui.swPerson === String(u.id) }, u.display_name))),
     h('select', { 'aria-label': 'Work type', onchange: (e) => setUi('swType', e.target.value) },
       h('option', { value: '' }, 'All work types'),
-      state.software.workTypes.map((w) => h('option', { value: w.key, selected: ui.swType === w.key }, w.name))),
-    h('select', { 'aria-label': 'Sort tasks', onchange: (e) => setUi('swSort', e.target.value, true) },
-      SOFTWARE_SORTS.map(([v, l]) => h('option', { value: v, selected: ui.swSort === v }, `Sort: ${l}`)))),
+      state.software.workTypes.map((w) => h('option', { value: w.key, selected: ui.swType === w.key }, w.name)))),
     h('div', { class: 'toolbar-actions' },
       filterBox({ label: 'Search tasks', value: ui.swQuery, onInput: (v) => { ui.swQuery = v; } }),
       h('button', { class: 'btn primary', ...NEW_SHORTCUT, onclick: () => openSoftwareTaskModal(null, {
@@ -384,6 +386,7 @@ export function openSoftwareTaskModal(task, defaults = {}) {
   const subsystem = sel('Subsystem', t.subsystem, subsystemOptions([t.subsystem]).map((n) => [n, n]), { blank: 'None' });
   const workType = sel('Work type', t.work_type, state.software.workTypes.map((w) => [w.key, w.name]));
   const stage = sel('Stage', t.stage, stages().map((s) => [s.key, s.name]));
+  const priority = sel('Priority', t.priority || 'normal', state.software.priorities.map((p) => [p.key, p.name]));
   const assigned = assigneePicker(assigneesOf(t), people);
   const note = h('input', { type: 'text', value: t.note || '', maxlength: 120, placeholder: 'One line on the card, e.g. Blocked by: sensor mount' });
   const description = h('textarea', { rows: 4, placeholder: 'Details, links, how to test it…' }, t.description || '');
@@ -403,7 +406,7 @@ export function openSoftwareTaskModal(task, defaults = {}) {
 
   const save = async () => {
     const body = {
-      title: title.value, subsystem: subsystem.value, work_type: workType.value, stage: stage.value,
+      title: title.value, subsystem: subsystem.value, work_type: workType.value, stage: stage.value, priority: priority.value,
       assignees: assigned.value(), note: note.value, description: description.value,
       branch: branch.value.trim(), pr_number: prNum.value.trim() || null,
       pr_state: prState.value || null, reviewers: reviewer.value(),
@@ -434,6 +437,7 @@ export function openSoftwareTaskModal(task, defaults = {}) {
     h('aside', { class: 'cp-side' },
       group('Status',
         field('Stage', stage),
+        field('Priority', priority),
         field('Work type', workType),
         field('Subsystem', subsystem)),
       group('People',
@@ -519,6 +523,15 @@ function assigneePicker(initial, people, { empty = 'Unassigned. Add a person…'
   return { el, value: () => [...chosen], setDisabled: (on) => { disabled = !!on; draw(); } };
 }
 
+// A task's priority as a small tag: amber for High, red for Urgent, quiet for Low. Nothing for Normal, so only the
+// tasks that stand out get one. `inline` puts a little space before it, for after a title.
+function priorityTag(t, { inline = false } = {}) {
+  const p = t.priority || 'normal';
+  if (p === 'normal') return null;
+  const name = nameOf(state.software.priorities, p) || p;
+  return h('span', { class: `sw-prio prio-${p}${inline ? ' inline' : ''}`, title: `${name} priority` }, name);
+}
+
 function stagePill(stageKey) {
   return h('span', { class: 'pill sw-stage-pill' }, h('span', { class: 'dot', style: { background: stageColor(stageKey) } }), nameOf(stages(), stageKey));
 }
@@ -531,7 +544,7 @@ function bugRow(t) {
   const people = assigneesOf(t);
   return pageRow({
     anim: `software-${t.id}`,
-    title: [h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title],
+    title: [h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title, priorityTag(t, { inline: true })],
     wide: t.note,
     narrow: [t.subsystem, peopleLabel(people.map(personName)) || 'Unassigned', branchLink(t), t.note],
     cells: [
@@ -691,7 +704,7 @@ const MY_STAGE_ORDER = [
 function myRow(t) {
   return pageRow({
     anim: `software-${t.id}`,
-    title: [h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title],
+    title: [h('span', { class: 'sw-num' }, `#${t.number}`), ' ', t.title, priorityTag(t, { inline: true })],
     wide: t.note,
     narrow: [t.subsystem, nameOf(state.software.workTypes, t.work_type), branchLink(t), prLink(t, `PR #${t.pr_number}`), t.note],
     cells: [

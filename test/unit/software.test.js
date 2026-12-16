@@ -4,11 +4,11 @@ import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   HttpError, buildSoftwareTaskData, buildSoftwareTaskPatch, canDeleteSoftwareItem, buildFeatureRequestData,
-  buildFeatureRequestPatch, buildProjectPatch, projectChangeBlocked, SOFTWARE_STAGES, SOFTWARE_TITLE_MAX, SOFTWARE_ASSIGNEES_MAX,
+  buildFeatureRequestPatch, buildProjectPatch, projectChangeBlocked, SOFTWARE_STAGES, SOFTWARE_PRIORITIES, SOFTWARE_TITLE_MAX, SOFTWARE_ASSIGNEES_MAX,
 } from '../../server/logic.js';
 import {
-  stageStep, prSummary, softwareStats, filterSoftwareTasks, sortSoftwareTasks, repoLink, branchSuggestion,
-  softwareMyTasks, sortFeatureRequests, bugSections, requestSections, shortDay, assigneesOf, isAssigned, peopleLabel, reviewersOf, isReviewer,
+  stageStep, prSummary, softwareStats, filterSoftwareTasks, boardOrder, repoLink, branchSuggestion,
+  softwareMyTasks, sortFeatureRequests, bugSections, priorityRank, requestSections, shortDay, assigneesOf, isAssigned, peopleLabel, reviewersOf, isReviewer,
 } from '../../public/js/software.js';
 import { startHarness } from './helpers/app-harness.js';
 
@@ -20,9 +20,9 @@ const users = [student, otherStudent, mentor];
 const throwsStatus = (fn, status, message) => assert.throws(fn, (err) => err instanceof HttpError && err.status === status && err.message === message);
 
 describe('software task rules', () => {
-  it('a new task starts in To-do as a Feature, with no pull request', () => {
+  it('a new task starts in To-do as a Normal priority Feature, with no pull request', () => {
     assert.deepEqual(buildSoftwareTaskData({ title: '  Swerve heading hold ' }), {
-      title: 'Swerve heading hold', work_type: 'feature', stage: 'todo', pr_state: null, reviewers: [],
+      title: 'Swerve heading hold', work_type: 'feature', stage: 'todo', priority: 'normal', pr_state: null, reviewers: [],
     });
   });
 
@@ -221,15 +221,20 @@ describe('software board helpers (browser)', () => {
     });
   });
 
-  it('sorts tasks by board order, by number, or most recently changed first', () => {
+  it('puts tasks in their drag-and-drop order, oldest first when two share a spot', () => {
     const tasks = [
-      { id: 1, number: 3, sort: 2, updated_at: '2026-01-02' },
-      { id: 2, number: 1, sort: 1, updated_at: '2026-01-03' },
-      { id: 3, number: 2, sort: 3, updated_at: '2026-01-01' },
+      { id: 1, number: 3, sort: 2 },
+      { id: 2, number: 1, sort: 1 },
+      { id: 4, number: 4, sort: 3 },
+      { id: 3, number: 2, sort: 3 },
     ];
-    assert.deepEqual(sortSoftwareTasks(tasks, 'board').map((t) => t.id), [2, 1, 3]);
-    assert.deepEqual(sortSoftwareTasks(tasks, 'number').map((t) => t.id), [2, 3, 1]);
-    assert.deepEqual(sortSoftwareTasks(tasks, 'updated').map((t) => t.id), [2, 1, 3]);
+    assert.deepEqual(boardOrder(tasks).map((t) => t.id), [2, 1, 3, 4]);
+  });
+
+  it('leaves the list it was given alone', () => {
+    const tasks = [{ id: 1, sort: 2 }, { id: 2, sort: 1 }];
+    boardOrder(tasks);
+    assert.deepEqual(tasks.map((t) => t.id), [1, 2]);
   });
 
   it('links a branch and a pull request into the repository', () => {
@@ -741,5 +746,75 @@ describe('Feature Requests page sections', () => {
   it('breaks a tie in date by the newer request', () => {
     const { byStatus } = requestSections([req(1, 'new', '2026-12-01'), req(2, 'new', '2026-12-01')]);
     assert.deepEqual(byStatus.new.map((r) => r.id), [2, 1]);
+  });
+});
+
+describe('software task priority', () => {
+  it('offers Low, Normal, High and Urgent', () => {
+    assert.deepEqual(SOFTWARE_PRIORITIES.map((p) => p.name), ['Low', 'Normal', 'High', 'Urgent']);
+  });
+
+  it('keeps the priority a new task is given', () => {
+    assert.equal(buildSoftwareTaskData({ title: 'A', priority: 'urgent' }).priority, 'urgent');
+  });
+
+  it('treats a blank priority as Normal', () => {
+    assert.equal(buildSoftwareTaskData({ title: 'A', priority: '' }).priority, 'normal');
+    assert.equal(buildSoftwareTaskPatch({}, { priority: null }).priority, 'normal');
+  });
+
+  it('refuses an unknown priority', () => {
+    throwsStatus(() => buildSoftwareTaskData({ title: 'A', priority: 'asap' }), 400, 'Priority must be Low, Normal, High or Urgent');
+  });
+
+  it('a change that leaves out the priority does not touch it', () => {
+    assert.equal('priority' in buildSoftwareTaskPatch({}, { title: 'B' }), false);
+  });
+
+  it('ranks Urgent, High, Normal, then Low, with a missing priority as Normal', () => {
+    assert.deepEqual(['low', 'normal', 'urgent', 'high'].sort((a, b) => priorityRank(a) - priorityRank(b)), ['urgent', 'high', 'normal', 'low']);
+    assert.equal(priorityRank(undefined), priorityRank('normal'));
+    assert.equal(priorityRank('weird'), priorityRank('normal'));
+  });
+
+  it('lists the most urgent bugs first in each stage, then the newest', () => {
+    const bug = (number, priority) => ({ id: number, number, title: `Bug ${number}`, work_type: 'bug', stage: 'todo', priority, assignees: [] });
+    const { byStage } = bugSections([bug(1, 'urgent'), bug(2, 'normal'), bug(3, 'low'), bug(4, 'normal'), bug(5, 'high')]);
+    assert.deepEqual(byStage.todo.map((t) => t.number), [1, 5, 4, 2, 3]);
+  });
+});
+
+describe('software task priority routes', () => {
+  let app;
+  beforeEach(async () => {
+    await app?.close();
+    app = await startHarness({ storeOptions: {
+      users,
+      softwareTasks: [{ id: 11, project_id: 1, number: 1, title: 'Swerve heading hold', stage: 'todo', priority: 'normal', sort: 1, created_by: student.id }],
+    } });
+  });
+  after(() => app?.close());
+
+  it('saves the priority of a new task', async () => {
+    const res = await app.call('POST', '/api/software-tasks', { user: student, body: { title: 'Brownout on climb', priority: 'urgent' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.priority, 'urgent');
+  });
+
+  it('changes the priority of a task', async () => {
+    const res = await app.call('PATCH', '/api/software-tasks/11', { user: student, body: { priority: 'high' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.priority, 'high');
+  });
+
+  it('refuses an unknown priority with a 400', async () => {
+    const res = await app.call('PATCH', '/api/software-tasks/11', { user: student, body: { priority: 'asap' } });
+    assert.equal(res.status, 400);
+    assert.equal(res.json.error, 'Priority must be Low, Normal, High or Urgent');
+  });
+
+  it('sends the list of priorities to the page', async () => {
+    const res = await app.call('GET', '/api/meta', { user: student });
+    assert.deepEqual(res.json.software.priorities.map((p) => p.key), ['low', 'normal', 'high', 'urgent']);
   });
 });

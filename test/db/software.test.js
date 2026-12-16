@@ -181,3 +181,11 @@ test('deleting a user takes them off as a reviewer and keeps the others', () => 
   t.data.deleteUser(a.id);
   assert.deepEqual(t.data.getSoftwareTask(task.id).reviewers, [b.id]);
 });
+
+test('a software task is Normal priority unless given one, and keeps the one it is given', () => {
+  const p = homeProject(t.data);
+  assert.equal(addTask(p).priority, 'normal');
+  const urgent = addTask(p, { priority: 'urgent' });
+  assert.equal(t.data.getSoftwareTask(urgent.id).priority, 'urgent');
+  assert.equal(t.data.updateSoftwareTask(urgent.id, { priority: 'low' }).priority, 'low');
+});

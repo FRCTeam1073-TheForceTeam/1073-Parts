@@ -11,7 +11,7 @@ import {
   sniffImage, isPrivateAddress, isBuiltInSupplier, STATUSES, INVENTORY_FIELDS, CUSTOM_FIELDS, VENDOR_COLORS,
   FILE_TYPES, MAX_FILE_MB, IMAGE_TYPES, buildTaskData, buildTaskPatch, canDeleteTask,
   pickProject, buildProjectData, buildProjectPatch, projectChangeBlocked, matchMechanism,
-  SOFTWARE_STAGES, WORK_TYPES, PR_STATES, REQUEST_STATUSES, softwareStagesFrom, buildSettingsPatch,
+  SOFTWARE_STAGES, WORK_TYPES, SOFTWARE_PRIORITIES, PR_STATES, REQUEST_STATUSES, softwareStagesFrom, buildSettingsPatch,
   buildSoftwareTaskData, buildSoftwareTaskPatch, canDeleteSoftwareItem, buildFeatureRequestData, buildFeatureRequestPatch,
 } from './logic.js';
 
@@ -216,7 +216,7 @@ export function createApp({
       team: store.listTeam(),
       onshapeConnected: onshape.isConfigured(),
       vendors: store.listVendors(),
-      software: { stages: softwareStagesFrom(settings.software_stages), workTypes: WORK_TYPES, prStates: PR_STATES, requestStatuses: REQUEST_STATUSES },
+      software: { stages: softwareStagesFrom(settings.software_stages), workTypes: WORK_TYPES, priorities: SOFTWARE_PRIORITIES, prStates: PR_STATES, requestStatuses: REQUEST_STATUSES },
     });
   });
 

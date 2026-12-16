@@ -395,3 +395,6 @@ db.exec(`
     `);
   }
 }
+
+// How urgent a software task is (low | normal | high | urgent). Tasks from before this was added are Normal.
+addColumn('software_tasks', 'priority', "TEXT NOT NULL DEFAULT 'normal'");

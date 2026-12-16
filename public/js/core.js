@@ -159,7 +159,7 @@ export const state = {
   team: [],
   softwareTasks: [], // the current project's software board
   featureRequests: [],
-  software: { stages: [], workTypes: [], prStates: [], requestStatuses: [] }, // fixed lists from the server
+  software: { stages: [], workTypes: [], priorities: [], prStates: [], requestStatuses: [] }, // fixed lists from the server
   selected: new Set(),
   ui: {
     // Which side of the project is open: mechanical (parts, orders, budget) or software (tasks, bugs, requests).
@@ -168,7 +168,6 @@ export const state = {
     swSubsystem: '',
     swPerson: '',
     swType: '',
-    swSort: prefs.get('swSort', 'board'), // board | number | updated
     swQuery: '',
     swBacklogOpen: prefs.get('swBacklogOpen', false),
     orderGroup: prefs.get('orderGroup', 'mechanism'),
