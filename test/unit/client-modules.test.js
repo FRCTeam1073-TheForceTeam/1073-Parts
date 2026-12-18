@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { parseCsv, guessColumns, toBomRows } from '../../public/js/import.js';
 import { bucket } from '../../public/js/budget.js';
 import { isOverdue, today, cotsColumnOf, taskCounts, sortCards, stageOf, stageTasks, stageProgress } from '../../public/js/board.js';
-import { cartable } from '../../public/js/carts.js';
+import { cartable, cartPick, pruneSkipped } from '../../public/js/carts.js';
 import { myTasks } from '../../public/js/tasks.js';
 import { fileSize } from '../../public/js/custom-modal.js';
 import { extOf, isViewable } from '../../public/js/viewer.js';
@@ -312,5 +312,43 @@ describe('my tasks', () => {
   it('has nothing for someone with no tasks', () => {
     const g = myTasks(parts, columns, 99);
     assert.deepEqual([g.now, g.later, g.behind, g.done].map((x) => x.length), [0, 0, 0, 0]);
+  });
+});
+
+describe('cartPick', () => {
+  const shop = { platform: 'shopify', cartMode: 'permalink' };
+  const a = { id: 1, quantity: 2, unit_price_cents: 500, variant_id: 'v1' };
+  const b = { id: 2, quantity: 1, unit_price_cents: 1000, variant_id: 'v2' };
+  const typed = { id: 3, quantity: 4, unit_price_cents: 100 }; // entered by hand: no supplier product
+  it('uses every approved part when none are unticked', () => {
+    const pick = cartPick([a, b], new Set(), shop);
+    assert.deepEqual(pick.chosen.map((o) => o.id), [1, 2]);
+    assert.equal(pick.total, 2000);
+  });
+  it('leaves unticked parts out of the cart and the total', () => {
+    const pick = cartPick([a, b], new Set([2]), shop);
+    assert.deepEqual(pick.chosen.map((o) => o.id), [1]);
+    assert.deepEqual(pick.auto.map((o) => o.id), [1]);
+    assert.equal(pick.total, 1000);
+  });
+  it('counts only ticked hand-entered parts as needing to be added by hand', () => {
+    assert.equal(cartPick([a, typed], new Set(), shop).manual, 1);
+    assert.equal(cartPick([a, typed], new Set([3]), shop).manual, 0);
+  });
+  it('has nothing to add automatically for a supplier without a cart', () => {
+    const pick = cartPick([a], new Set(), { platform: 'shopify' });
+    assert.deepEqual(pick.auto, []);
+    assert.equal(pick.manual, 1);
+  });
+  it('chooses nothing when every part is unticked', () => {
+    const pick = cartPick([a, b], new Set([1, 2]), shop);
+    assert.deepEqual(pick.chosen, []);
+    assert.equal(pick.total, 0);
+  });
+});
+
+describe('pruneSkipped', () => {
+  it('forgets unticked parts that are no longer waiting to be ordered', () => {
+    assert.deepEqual([...pruneSkipped(new Set([1, 2, 3]), [2, 3, 4])], [2, 3]);
   });
 });

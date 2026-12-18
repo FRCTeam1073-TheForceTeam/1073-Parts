@@ -202,9 +202,12 @@ textarea { resize: vertical; min-height: 60px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.w-thumb { width: 62px; } .w-sup { width: 135px; } .w-mech { width: 115px; } .w-qty { width: 56px; }
+.w-thumb { width: 62px; } .w-sup { width: 150px; } .w-mech { width: 115px; } .w-qty { width: 56px; }
 .w-money { width: 92px; } .w-inv { width: 90px; } .w-status { width: 190px; } .w-act { width: 210px; }
 .w-onhand { width: 130px; } .w-open { width: 170px; } .w-edit { width: 70px; }
+/* Wide screens have room for the longest built-in supplier ("Swerve Drive Specialties"); narrower ones keep the space
+   for the part name, and longer supplier names end in "…" with the full name on hover. */
+@media (min-width: 1400px) { .w-sup { width: 192px; } }
 td { overflow: hidden; text-overflow: ellipsis; }
 th, td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }
 th { font-size: 12px; color: var(--muted); font-weight: 400; white-space: nowrap; }
@@ -224,6 +227,9 @@ td.actions { white-space: nowrap; text-align: right; }
   display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px;
   font-size: 12px; border: 1px solid var(--border); background: transparent; color: var(--muted); white-space: nowrap;
 }
+/* In a table cell a pill never spills past the column: it shrinks and its name ends in "…" (full name on hover). */
+td .pill { max-width: 100%; box-sizing: border-box; vertical-align: middle; }
+.pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pill.stock-ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
 .pill.stock-none { color: var(--faint); }
 .pill.prio-high { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
@@ -253,6 +259,13 @@ select.status.arrived { color: var(--arrived); border-color: color-mix(in srgb, 
 .card h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 500; }
 .card ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; max-height: 160px; overflow: auto; }
 .card .row { display: flex; gap: 8px; flex-wrap: wrap; }
+/* Carts: mentors tick the parts going into this order; unticked ones are left for later. */
+.card .cart-bulk { display: flex; gap: 6px; margin-left: auto; align-items: center; }
+.card ul.cart-lines { list-style: none; padding-left: 0; display: grid; gap: 2px; }
+.cart-lines label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; padding: 2px 0; }
+.cart-lines input[type=checkbox] { margin: 2px 0 0; flex: none; accent-color: var(--accent); }
+.cart-lines li.left-out label { opacity: .5; text-decoration: line-through; }
+.cart-lines li.muted { padding-left: 21px; }
 .card .total { font-size: 22px; font-weight: 300; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .note { color: var(--muted); font-size: 12.5px; line-height: 1.55; }
 .warn-box { background: color-mix(in srgb, var(--warn) 9%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); border-radius: 8px; padding: 8px 12px; font-size: 13px; }

@@ -1,7 +1,7 @@
 // Carts tab + "Generate cart": fill a supplier's cart with every approved, needed part.
 import {
   h, api, money, lineTotal, plural, toast, state, supplierByKey, groupItems,
-  openModal, closeModal, isMentor, approvalRequired,
+  openModal, closeModal, isMentor, approvalRequired, prefs, render,
 } from './core.js';
 import { openPlacedOrderModal } from './orders.js';
 
@@ -10,33 +10,76 @@ export function cartable(s, o) {
   return { shopify: !!o.variant_id, bigcommerce: !!o.product_id, swyft: !!o.url, mcmaster: !!o.sku }[s.platform] ?? false;
 }
 
+// Not every part from a supplier is ordered at once. A mentor unticks the parts left for later; the rest are "chosen"
+// and are the only ones the cart, the total and "Mark ordered" use. `skipped` holds the unticked order ids.
+export function cartPick(approved, skipped, s) {
+  const chosen = approved.filter((o) => !skipped.has(o.id));
+  const auto = s?.cartMode ? chosen.filter((o) => cartable(s, o)) : [];
+  return { chosen, total: chosen.reduce((n, o) => n + lineTotal(o), 0), auto, manual: chosen.length - auto.length };
+}
+
+// The unticked parts are remembered on this browser until they're ordered (or no longer needed): ids that aren't
+// waiting any more are dropped, so the list doesn't grow forever.
+export function pruneSkipped(skipped, waitingIds) {
+  const waiting = new Set(waitingIds);
+  return new Set([...skipped].filter((id) => waiting.has(id)));
+}
+
+const loadSkipped = () => new Set(prefs.get('cartSkipped', []));
+function saveSkipped(skipped) {
+  prefs.set('cartSkipped', [...skipped]);
+  render();
+}
+
 export function renderCarts() {
   const needed = state.orders.filter((o) => o.status === 'needed' && o.approval !== 'rejected');
   if (!needed.length) return h('div', { class: 'empty' }, 'Nothing is marked "Needed" right now, so there are no carts to build.');
   const mentor = isMentor();
+  const skipped = pruneSkipped(loadSkipped(), needed.map((o) => o.id));
 
   return h('div', {},
     h('p', { class: 'note' }, mentor
-      ? 'Every "Needed" part, grouped by supplier. "Generate cart" fills that supplier\'s cart on their website so you can check out there.'
+      ? 'Every "Needed" part, grouped by supplier. "Generate cart" fills that supplier\'s cart on their website so you can check out there. Untick the parts you\'re not ordering this time; they stay here for later.'
       : 'Every "Needed" part, grouped by supplier. A mentor places the orders.'),
     h('div', { class: 'cards' }, groupItems(needed, 'supplier').map((g) => {
       const s = supplierByKey(g.key);
       const approved = g.items.filter((o) => o.approval === 'approved');
       const pending = g.items.filter((o) => o.approval === 'pending');
-      const total = approved.reduce((n, o) => n + lineTotal(o), 0);
-      const auto = s?.cartMode ? approved.filter((o) => cartable(s, o)) : [];
-      const manual = approved.length - auto.length;
+      const { chosen, total, auto, manual } = cartPick(approved, skipped, s);
+      const ids = chosen.map((o) => o.id);
+      const partial = chosen.length < approved.length;
+      // Mentors tick the approved parts going into this order; parts awaiting approval can't be ordered yet.
+      const line = (o) => {
+        const text = `${o.quantity} × ${o.name}${o.approval === 'pending' ? ' (awaiting approval)' : ''}`;
+        if (!mentor || o.approval !== 'approved') return h('li', { class: o.approval === 'pending' ? 'muted' : '' }, text);
+        const on = !skipped.has(o.id);
+        return h('li', { class: on ? '' : 'left-out' }, h('label', {},
+          h('input', { type: 'checkbox', checked: on, onchange: (e) => {
+            if (e.target.checked) skipped.delete(o.id);
+            else skipped.add(o.id);
+            saveSkipped(skipped);
+          } }),
+          h('span', {}, text)));
+      };
+      const setAll = (on) => {
+        for (const o of approved) on ? skipped.delete(o.id) : skipped.add(o.id);
+        saveSkipped(skipped);
+      };
       return h('div', { class: 'card' },
         h('h3', {}, h('span', { class: 'dot', style: { background: g.color } }), g.label),
-        h('div', { class: 'row' }, h('span', { class: 'total' }, money(total)), h('span', { class: 'note' }, plural(approved.length, 'line'))),
-        h('ul', {}, g.items.map((o) => h('li', { class: o.approval === 'pending' ? 'muted' : '' },
-          `${o.quantity} × ${o.name}${o.approval === 'pending' ? ' (awaiting approval)' : ''}`))),
+        h('div', { class: 'row' }, h('span', { class: 'total' }, money(total)),
+          h('span', { class: 'note' }, partial ? `${chosen.length} of ${plural(approved.length, 'line')}` : plural(approved.length, 'line')),
+          mentor && approved.length > 1 ? h('span', { class: 'cart-bulk' },
+            h('button', { type: 'button', class: 'chip chip-all', disabled: !partial, onclick: () => setAll(true) }, 'Select all'),
+            h('button', { type: 'button', class: 'chip chip-all', disabled: !chosen.length, onclick: () => setAll(false) }, 'Deselect all')) : null),
+        h('ul', { class: mentor ? 'cart-lines' : '' }, g.items.map(line)),
         pending.length && approvalRequired() ? h('div', { class: 'note' }, `${pending.length} awaiting approval won't be added until a mentor approves them.`) : null,
         s?.cartMode && manual ? h('div', { class: 'warn-box' }, `${manual} part(s) were entered by hand and can't be added automatically.`) : null,
         mentor ? h('div', { class: 'row' },
-          s?.cartMode ? h('button', { class: 'btn primary', disabled: !auto.length, onclick: () => generateCart(s.key, approved.map((o) => o.id)) }, 'Generate cart')
+          s?.cartMode ? h('button', { class: 'btn primary', disabled: !auto.length, onclick: () => generateCart(s.key, ids) }, 'Generate cart')
             : h('span', { class: 'note' }, 'No automatic cart for this supplier.'),
-          approved.length ? h('button', { class: 'btn', onclick: () => openPlacedOrderModal(approved.map((o) => o.id), g.label) }, 'Mark all ordered…') : null) : null);
+          approved.length ? h('button', { class: 'btn', disabled: !chosen.length, onclick: () => openPlacedOrderModal(ids, g.label) },
+            !chosen.length ? 'Mark ordered…' : partial ? `Mark ${chosen.length} ordered…` : 'Mark all ordered…') : null) : null);
     })));
 }
 

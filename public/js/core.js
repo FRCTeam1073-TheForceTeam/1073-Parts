@@ -300,13 +300,14 @@ export function stockPill(match) {
 
 export function supplierPill(key) {
   const s = supplierByKey(key);
-  if (!s) return key ? h('span', { class: 'pill' }, key) : '—';
-  return h('span', { class: 'pill' }, h('span', { class: 'dot', style: { background: s.color } }), s.name);
+  // The name sits in its own span so a narrow column can end it with "…"; the title shows the whole name.
+  if (!s) return key ? h('span', { class: 'pill', title: key }, h('span', { class: 'pill-text' }, key)) : '—';
+  return h('span', { class: 'pill', title: s.name }, h('span', { class: 'dot', style: { background: s.color } }), h('span', { class: 'pill-text' }, s.name));
 }
 
 export function mechPill(id) {
   const m = mechById(id);
-  return m ? h('span', { class: 'pill' }, h('span', { class: 'dot', style: { background: m.color } }), m.name) : '—';
+  return m ? h('span', { class: 'pill', title: m.name }, h('span', { class: 'dot', style: { background: m.color } }), h('span', { class: 'pill-text' }, m.name)) : '—';
 }
 
 // ---------------------------------------------------------------------------
